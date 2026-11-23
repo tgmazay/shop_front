@@ -6,17 +6,19 @@ const props = defineProps({
   disabled: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['session', 'error'])
+const emit = defineEmits(['session', 'error', 'complete'])
 
 const MIN_WIDTH = 3.2
 const MAX_WIDTH = 10.5
 const BASE_BLUR = 4.5
+// Размер поля, под который подобраны толщина кисти и размытие.
+// На узких экранах поле сужается, поэтому кисть масштабируется вместе с ним.
+const BASE_CANVAS_SIZE = 100
 
 const canvasRef = ref(null)
 const boxRef = ref(null)
 const hasInk = ref(false)
-const statusText = ref('')
-const statusType = ref('')
+const isCompleted = ref(false)
 const isLoadingSession = ref(false)
 const sessionError = ref('')
 const sessionData = ref({
@@ -27,6 +29,10 @@ const sessionData = ref({
 })
 
 let ctx = null
+let brushScale = 1
+let minWidth = MIN_WIDTH
+let maxWidth = MAX_WIDTH
+let baseBlur = BASE_BLUR
 let isDrawing = false
 let points = []
 let recentTrail = []
@@ -34,6 +40,8 @@ let strokeStartTime = 0
 let lastPoint = null
 let lastWidth = MAX_WIDTH * 0.75
 let inertiaAnimId = null
+let completionEmitted = false
+let resizeTimer = null
 
 const isDisabled = computed(
   () => props.disabled || isLoadingSession.value || Boolean(sessionError.value),
@@ -50,12 +58,9 @@ function emitSession() {
 }
 
 async function loadSession() {
-  // Новая серверная сессия — старые точки к ней не относятся.
   clearCanvas()
   isLoadingSession.value = true
   sessionError.value = ''
-  statusText.value = ''
-  statusType.value = ''
 
   try {
     const response = await fetch(API.auth.captchaSession, {
@@ -104,13 +109,54 @@ function resizeCanvas() {
   const rect = box.getBoundingClientRect()
   const dpr = window.devicePixelRatio || 1
 
+  // На мобильных поле капчи уже 100px, поэтому толщину кисти и размытие
+  // масштабируем пропорционально фактической ширине canvas.
+  brushScale = Math.min(1, Math.max(0.55, rect.width / BASE_CANVAS_SIZE))
+  minWidth = MIN_WIDTH * brushScale
+  maxWidth = MAX_WIDTH * brushScale
+  baseBlur = BASE_BLUR * brushScale
+
+  const hasExistingContent = hasInk.value && points.length > 0
+  const oldCssWidth = canvas.width / dpr
+  const oldCssHeight = canvas.height / dpr
+
+  let tempCanvas = null
+
+  if (hasExistingContent) {
+    tempCanvas = document.createElement('canvas')
+    tempCanvas.width = canvas.width
+    tempCanvas.height = canvas.height
+    const tempCtx = tempCanvas.getContext('2d')
+    tempCtx.drawImage(canvas, 0, 0)
+  }
+
   canvas.width = rect.width * dpr
   canvas.height = rect.height * dpr
 
   ctx = canvas.getContext('2d')
   if (ctx) ctx.scale(dpr, dpr)
 
-  clearCanvas()
+  if (tempCanvas && oldCssWidth > 0 && oldCssHeight > 0) {
+    ctx.save()
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.drawImage(tempCanvas, 0, 0, canvas.width, canvas.height)
+    ctx.restore()
+
+    const scaleX = rect.width / oldCssWidth
+    const scaleY = rect.height / oldCssHeight
+    points = points.map((p) => ({
+      x: Math.round(p.x * scaleX),
+      y: Math.round(p.y * scaleY),
+      t: p.t,
+    }))
+  } else {
+    clearCanvas()
+  }
+}
+
+function onResize() {
+  if (resizeTimer) clearTimeout(resizeTimer)
+  resizeTimer = setTimeout(resizeCanvas, 150)
 }
 
 function clearCanvas() {
@@ -129,10 +175,10 @@ function clearCanvas() {
   points = []
   recentTrail = []
   lastPoint = null
-  lastWidth = MAX_WIDTH * 0.75
+  lastWidth = maxWidth * 0.75
   hasInk.value = false
-  statusText.value = ''
-  statusType.value = ''
+  isCompleted.value = false
+  completionEmitted = false
 }
 
 function drawBrushSegment(p1, p2, w1, w2, blur1, blur2, alpha1, alpha2) {
@@ -234,12 +280,12 @@ function runExtrapolatedTail() {
   let currSpeed = params.speedPerFrame
   let currAngVel = params.angularVel
   const startW = lastWidth
-  const minEndWidth = 1.6 * (1 - power) + 0.1 * power
-  const maxEndBlur = BASE_BLUR + 0.8 + power * 2.2
+  const minEndWidth = (1.6 * (1 - power) + 0.1 * power) * brushScale
+  const maxEndBlur = baseBlur + (0.8 + power * 2.2) * brushScale
   const totalDurationMs = 75 + power * 95
   const speedDecayPerFrame = 0.66
   let prevW = startW
-  let prevBlur = BASE_BLUR
+  let prevBlur = baseBlur
   let prevAlpha = 0.92
   const animStart = performance.now()
   let lastFrameTime = animStart
@@ -309,19 +355,19 @@ function onPointerDown(event) {
 
   if (points.length > 0) clearCanvas()
 
+  completionEmitted = false
+  isCompleted.value = false
   isDrawing = true
   strokeStartTime = Date.now()
   hasInk.value = true
-  statusText.value = 'Галочка поставлена. Можно отправлять форму.'
-  statusType.value = 'success'
 
   const currentPoint = { x: pos.x, y: pos.y, t: 0 }
 
   points.push({ x: Math.round(pos.x), y: Math.round(pos.y), t: 0 })
   recentTrail.push(currentPoint)
   lastPoint = currentPoint
-  lastWidth = MAX_WIDTH * 0.75
-  drawBrushSegment(currentPoint, currentPoint, lastWidth, lastWidth, BASE_BLUR, BASE_BLUR, 1, 1)
+  lastWidth = maxWidth * 0.75
+  drawBrushSegment(currentPoint, currentPoint, lastWidth, lastWidth, baseBlur, baseBlur, 1, 1)
 
   event.preventDefault?.()
 }
@@ -337,6 +383,7 @@ function onPointerMove(event) {
 
   if (pos.x < 0 || pos.x > rect.width || pos.y < 0 || pos.y > rect.height) {
     stopDrawing()
+    emitComplete()
     return
   }
 
@@ -348,11 +395,11 @@ function onPointerMove(event) {
   if (dist < 0.5) return
 
   const speed = dist / dt
-  const normalizedSpeed = Math.min(1, speed / 1.4)
-  const targetWidth = MAX_WIDTH - normalizedSpeed * (MAX_WIDTH - MIN_WIDTH)
+  const normalizedSpeed = Math.min(1, speed / (1.4 * brushScale))
+  const targetWidth = maxWidth - normalizedSpeed * (maxWidth - minWidth)
   const smoothedWidth = lastWidth * 0.7 + targetWidth * 0.3
 
-  drawBrushSegment(lastPoint, currentPoint, lastWidth, smoothedWidth, BASE_BLUR, BASE_BLUR, 1, 1)
+  drawBrushSegment(lastPoint, currentPoint, lastWidth, smoothedWidth, baseBlur, baseBlur, 1, 1)
   points.push({ x: Math.round(pos.x), y: Math.round(pos.y), t: now })
   recentTrail.push(currentPoint)
 
@@ -373,17 +420,28 @@ function stopDrawing() {
   if (timeSinceLastMove < 80) runExtrapolatedTail()
 }
 
+function emitComplete() {
+  if (!hasInk.value || completionEmitted) return
+
+  completionEmitted = true
+  isCompleted.value = true
+  emit('complete', { points: getPoints() })
+}
+
 function onPointerUp(event) {
   stopDrawing()
+  emitComplete()
   event.preventDefault?.()
 }
 
 function onPointerLeave() {
   stopDrawing()
+  emitComplete()
 }
 
 function onPointerCancel() {
   stopDrawing()
+  emitComplete()
 }
 
 function getPoints() {
@@ -399,13 +457,13 @@ defineExpose({ getPoints, reset })
 
 onMounted(() => {
   resizeCanvas()
-  window.addEventListener('resize', resizeCanvas)
+  window.addEventListener('resize', onResize)
   loadSession()
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('resize', resizeCanvas)
-
+  window.removeEventListener('resize', onResize)
+  if (resizeTimer) clearTimeout(resizeTimer)
   if (inertiaAnimId) {
     cancelAnimationFrame(inertiaAnimId)
     inertiaAnimId = null
@@ -414,23 +472,15 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="space-y-3">
-    <div class="flex items-center justify-between gap-3">
-      <span class="text-xs font-bold text-slate-600 uppercase tracking-wider">
-        Проверка, что вы человек
-      </span>
-      <span v-if="isLoadingSession" class="text-[11px] font-medium text-slate-400"
-        >Загрузка...</span
-      >
-    </div>
-
-    <p class="text-xs leading-relaxed text-slate-500">
-      Нарисуйте зелёную галочку ✓ одним штрихом. Проверку выполнит сервер.
-    </p>
-
-    <div ref="boxRef" class="captcha-box" :class="{ 'has-ink': hasInk, 'is-disabled': isDisabled }">
+  <div class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3 sm:gap-5">
+    <!-- Левая колонка: поле для рисования -->
+    <div
+      ref="boxRef"
+      class="captcha-box"
+      :class="{ 'has-ink': hasInk, 'is-completed': isCompleted, 'is-disabled': isDisabled }"
+    >
       <div class="ghost-check" aria-hidden="true">
-        <svg width="96" height="96" viewBox="0 0 100 100" fill="none">
+        <svg viewBox="0 0 100 100" fill="none">
           <path
             d="M 22 52 L 42 74 L 80 26"
             stroke="#10b981"
@@ -451,32 +501,23 @@ onBeforeUnmount(() => {
       ></canvas>
     </div>
 
-    <div class="flex items-center gap-3">
-      <button
-        type="button"
-        class="px-4 py-2 rounded-lg bg-slate-100 text-slate-600 text-xs font-bold hover:bg-slate-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-        :disabled="!hasInk"
-        @click="clearCanvas"
-      >
-        ↻ Стереть
-      </button>
-      <span
-        v-if="statusText"
-        class="text-xs font-semibold"
-        :class="statusType === 'error' ? 'text-red-600' : 'text-emerald-600'"
-      >
-        {{ statusText }}
-      </span>
-    </div>
+    <!-- Правая колонка: согласие и статусы капчи -->
+    <div class="flex flex-col gap-2 min-w-0">
+      <slot />
 
-    <div
-      v-if="sessionError"
-      class="p-3 rounded-lg bg-red-50 border border-red-200 text-red-600 text-xs flex items-start justify-between gap-3"
-    >
-      <span>{{ sessionError }}</span>
-      <button type="button" class="font-bold underline shrink-0" @click="loadSession">
-        Повторить
-      </button>
+      <span v-if="isLoadingSession" class="text-[11px] font-medium text-slate-400">
+        Загрузка капчи...
+      </span>
+
+      <div
+        v-if="sessionError"
+        class="p-3 rounded-lg bg-red-50 border border-red-200 text-red-600 text-xs flex items-start justify-between gap-3"
+      >
+        <span>{{ sessionError }}</span>
+        <button type="button" class="font-bold underline shrink-0" @click="loadSession">
+          Повторить
+        </button>
+      </div>
     </div>
   </div>
 </template>
@@ -484,15 +525,16 @@ onBeforeUnmount(() => {
 <style scoped>
 .captcha-box {
   position: relative;
-  width: 100%;
-  height: 145px;
+  width: clamp(72px, 20vw, 100px);
+  aspect-ratio: 1 / 1;
   border-radius: 14px;
   background: #f8fafc;
-  border: 2px dashed #cbd5e1;
+  border: 2px solid #cbd5e1;
   overflow: hidden;
   transition:
     border-color 0.2s,
-    background 0.2s;
+    background 0.2s,
+    box-shadow 0.2s;
   touch-action: none;
 }
 
@@ -505,6 +547,12 @@ onBeforeUnmount(() => {
   background: #ffffff;
 }
 
+/* После отпускания указателя обводка окрашивается в цвет кисти. */
+.captcha-box.is-completed {
+  border-color: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.15);
+}
+
 .ghost-check {
   position: absolute;
   inset: 0;
@@ -514,6 +562,11 @@ onBeforeUnmount(() => {
   pointer-events: none;
   opacity: 0.14;
   transition: opacity 0.2s;
+}
+
+.ghost-check svg {
+  width: 92%;
+  height: 92%;
 }
 
 .captcha-box.has-ink .ghost-check {

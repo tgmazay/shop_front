@@ -43,9 +43,9 @@ function handleSubmit() {
   isLoading.value = true
 
   setTimeout(() => {
-    console.log('Password reset payload:', {
-      token: route.query.token, // Отправляем токен на бэкенд
-      newPassword: form.value.newPassword,
+    console.log('Password reset payload: XXX', {
+      token: length(route.query.token), // Отправляем токен на бэкенд
+      newPasswordLen: length(form.value.newPassword),
     })
 
     isLoading.value = false

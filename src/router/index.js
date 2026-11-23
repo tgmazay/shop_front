@@ -7,6 +7,7 @@ import RegisterPage from '@/pages/RegisterPage.vue' // Проверка алиа
 import ForgotPasswordPage from '@/pages/ForgotPasswordPage.vue' // Проверка алиаса @
 import ChangePasswordPage from '@/pages/ChangePasswordPage.vue' // Проверка алиаса @
 import LessonsPage from '@/pages/LessonsPage.vue' // Проверка алиаса @
+import LessonInfoPage from '@/pages/LessonInfoPage.vue' // Проверка алиаса @
 import YandexVerificationPage from '@/pages/YandexVerificationPage.vue' // Проверка алиаса @
 import LegalDocumentPage from '@/pages/LegalDocumentPage.vue' // Проверка алиаса @
 import AccountLayout from '@/views/AccountLayout.vue'
@@ -23,6 +24,7 @@ const routes = [
   { path: '/register', component: RegisterPage, meta: { guestOnly: true } },
   { path: '/forgotpassword', component: ForgotPasswordPage },
   { path: '/changepassword', component: ChangePasswordPage },
+  { path: '/lessoninfo/:id', name: 'id', component: LessonInfoPage },
   { path: '/lessons', component: LessonsPage },
   { path: '/auth/yandex/verification', component: YandexVerificationPage },
   { path: '/docs/:slug', name: 'legal-document', component: LegalDocumentPage },

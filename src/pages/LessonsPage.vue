@@ -1,7 +1,7 @@
 <script setup>
 import { ref, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
-import { useCart } from '@/stores/cart'
+// import { useCart } from '@/stores/cart'
 import { API } from '@/constants/api'
 
 const lessons = ref([])
@@ -9,28 +9,28 @@ const loading = ref(true)
 const error = ref(null)
 
 const router = useRouter()
-const { add, has } = useCart()
+// const { add, has } = useCart()
 
 // Сообщение после добавления урока в корзину
 const cartMessage = ref('')
 let cartMessageTimer = null
 
-function addToCart(lesson) {
-  const result = add(lesson)
+// function addToCart(lesson) {
+//   const result = add(lesson)
 
-  if (result.reason === 'unauthorized') {
-    // Корзина привязана к пользователю: гостя отправляем на вход
-    router.push({ path: '/login', query: { redirect: '/lessons' } })
-    return
-  }
+//   if (result.reason === 'unauthorized') {
+//     // Корзина привязана к пользователю: гостя отправляем на вход
+//     router.push({ path: '/login', query: { redirect: '/lessons' } })
+//     return
+//   }
 
-  cartMessage.value = result.ok ? `«${lesson.title}» добавлен в корзину` : 'Этот урок уже в корзине'
+//   cartMessage.value = result.ok ? `«${lesson.title}» добавлен в корзину` : 'Этот урок уже в корзине'
 
-  clearTimeout(cartMessageTimer)
-  cartMessageTimer = setTimeout(() => {
-    cartMessage.value = ''
-  }, 2500)
-}
+//   clearTimeout(cartMessageTimer)
+//   cartMessageTimer = setTimeout(() => {
+//     cartMessage.value = ''
+//   }, 2500)
+// }
 
 // Пагинация
 const page = ref(1)
@@ -201,7 +201,7 @@ onUnmounted(() => {
         </div>
 
         <!-- Состояние загрузки -->
-        <div v-if="loading" class="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-5 gap-2 md:gap-8">
+        <div v-if="loading" class="grid grid-cols-2 md:grid-cols-5 lg:grid-cols-5 gap-2 md:gap-5">
           <div
             v-for="i in 4"
             :key="i"
@@ -244,8 +244,8 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <!-- Сетка уроков: 2 колонки на мобилках, 2 на md, 5 на lg -->
-        <div v-else class="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-5 gap-2 md:gap-5">
+        <!-- Сетка уроков: 2 колонки на мобилках, 5 на md, 5 на lg -->
+        <div v-else class="grid grid-cols-2 md:grid-cols-5 lg:grid-cols-5 gap-2 md:gap-5">
           <div
             v-for="lesson in lessons"
             :key="lesson.lesson_id"
@@ -353,16 +353,12 @@ onUnmounted(() => {
                 </div>
                 <button
                   type="button"
-                  @click.stop.prevent="addToCart(lesson)"
-                  :disabled="has(lesson.lesson_id)"
-                  class="px-2.5 py-2 md:px-4 md:py-2.5 text-[9px] md:text-xs font-bold uppercase tracking-widest rounded-lg transition-all duration-300 disabled:cursor-default"
-                  :class="
-                    has(lesson.lesson_id)
-                      ? 'bg-slate-200 text-slate-500'
-                      : 'bg-slate-600 text-white hover:bg-amber-600'
+                  @click.stop.prevent="
+                    router.push({ name: 'id', params: { id: lesson.lesson_id } })
                   "
+                  class="px-2.5 py-2 md:px-4 md:py-2.5 text-[9px] md:text-xs font-bold uppercase tracking-widest rounded-lg transition-all duration-300 disabled:cursor-default bg-slate-600 text-white hover:bg-amber-600"
                 >
-                  {{ has(lesson.lesson_id) ? 'В корзине' : 'В корзину' }}
+                  ПОДРОБНЕЕ
                 </button>
               </div>
             </div>
@@ -424,13 +420,13 @@ onUnmounted(() => {
 <style scoped>
 .line-clamp-2 {
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 .line-clamp-3 {
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }

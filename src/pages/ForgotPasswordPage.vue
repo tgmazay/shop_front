@@ -26,7 +26,7 @@ function handleSubmit() {
 
   // Имитация запроса к API для сброса пароля
   setTimeout(() => {
-    console.log('Password reset requested for:', email.value)
+    console.log('Password reset requested for:', length(email.value))
     isLoading.value = false
     isSuccess.value = true
   }, 1500)

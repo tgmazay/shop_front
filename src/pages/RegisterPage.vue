@@ -2,8 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import CaptchaCheckmark from '@/components/CaptchaCheckmark.vue'
-import PersonalDataConsent from '@/components/PersonalDataConsent.vue'
 import { API, piiConsentDocumentUrl } from '@/constants/api'
+import { LEGAL_DOCS } from '@/constants/legal'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
@@ -20,10 +20,8 @@ const isLoading = ref(false)
 const error = ref('')
 
 const consentAccepted = ref(false)
-const consentError = ref(false)
 
 const captchaRef = ref(null)
-const captchaError = ref('')
 const captchaSession = ref({
   captchaSessionId: '',
   piiConsentId: null,
@@ -50,20 +48,13 @@ function togglePassword() {
   showPassword.value = !showPassword.value
 }
 
-function onConsentChange() {
-  if (consentAccepted.value) {
-    consentError.value = false
-    error.value = ''
-  }
-}
-
 function onCaptchaSession(payload) {
   captchaSession.value = payload
-  captchaError.value = ''
 }
 
-function onCaptchaError(message) {
-  captchaError.value = message || 'Не удалось подготовить капчу.'
+function onCaptchaComplete() {
+  consentAccepted.value = true
+  error.value = ''
 }
 
 function extractErrorMessage(data, fallback) {
@@ -72,6 +63,8 @@ function extractErrorMessage(data, fallback) {
   return data.message || data.error?.message || data.error || fallback
 }
 
+// TODO(backend): добавить в GET /api/pii-consents/current поле
+// pii_consent_content, чтобы показывать полный текст согласия на странице.
 async function loadCurrentPiiConsent() {
   isLoadingPiiConsent.value = true
   piiConsentError.value = ''
@@ -111,7 +104,6 @@ onMounted(loadCurrentPiiConsent)
 
 async function handleSubmit() {
   error.value = ''
-  captchaError.value = ''
 
   if (!form.value.email || !form.value.password) {
     error.value = 'Введите email и пароль'
@@ -131,8 +123,8 @@ async function handleSubmit() {
   }
 
   if (!consentAccepted.value) {
-    consentError.value = true
-    error.value = 'Для регистрации необходимо согласие на обработку персональных данных.'
+    error.value =
+      'Нарисуйте галочку в поле проверки, чтобы подтвердить согласие на обработку персональных данных.'
     return
   }
 
@@ -183,7 +175,7 @@ async function handleSubmit() {
 
 <template>
   <div
-    class="min-h-screen bg-slate-50 flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8 relative overflow-hidden font-sans text-slate-900"
+    class="min-h-screen bg-slate-50 flex items-start justify-center pt-16 pb-12 px-4 sm:items-center sm:py-12 sm:px-6 lg:px-8 relative overflow-hidden font-sans text-slate-900"
   >
     <!-- Декоративное фоновое свечение -->
     <div
@@ -211,7 +203,7 @@ async function handleSubmit() {
 
     <!-- Основная карточка регистрации -->
     <div
-      class="max-w-md w-full bg-white rounded-2xl shadow-2xl border border-indigo-100 p-6 sm:p-8 space-y-5 relative z-10"
+      class="max-w-md w-full bg-white rounded-2xl shadow-2xl border border-indigo-100 p-6 sm:p-8 space-y-3 relative z-10"
     >
       <!-- Заголовок -->
       <div class="text-center space-y-2">
@@ -229,7 +221,7 @@ async function handleSubmit() {
         </div>
         <h1 class="text-3xl font-black text-slate-600 uppercase tracking-tight">Регистрация</h1>
         <p class="text-slate-500 text-sm leading-relaxed">
-          Создайте аккаунт по email и паролю, чтобы сохранять покупки и доступ к урокам.
+          Создайте аккаунт и получите доступ к покупкам.
         </p>
       </div>
 
@@ -252,9 +244,9 @@ async function handleSubmit() {
       </div>
 
       <!-- Форма -->
-      <form @submit.prevent="handleSubmit" class="space-y-4">
+      <form @submit.prevent="handleSubmit" class="space-y-3 pb-5">
         <!-- Поле: Почта -->
-        <div class="space-y-1.5">
+        <div class="space-y-1">
           <label
             for="register-email"
             class="block text-xs font-bold text-slate-600 uppercase tracking-wider"
@@ -326,36 +318,54 @@ async function handleSubmit() {
           </div>
         </div>
 
-        <!-- Согласие на обработку персональных данных -->
-        <div v-if="isLoadingPiiConsent" class="text-xs font-medium text-slate-400">
-          Загружаем актуальную редакцию согласия...
-        </div>
-        <div
-          v-else-if="piiConsentError"
-          class="p-3 rounded-lg bg-red-50 border border-red-200 text-red-600 text-xs flex items-start justify-between gap-3"
-        >
-          <span>{{ piiConsentError }}</span>
-          <button type="button" class="font-bold underline shrink-0" @click="loadCurrentPiiConsent">
-            Повторить
-          </button>
-        </div>
-
-        <PersonalDataConsent
-          v-model="consentAccepted"
-          :error="consentError"
-          :document-url="piiConsentUrl"
-          @change="onConsentChange"
-        />
-
-        <!-- Капча: только сбор точек, проверка на сервере -->
+        <!-- Капча слева, текст согласия справа -->
         <CaptchaCheckmark
           ref="captchaRef"
           :disabled="isLoading"
           @session="onCaptchaSession"
-          @error="onCaptchaError"
-        />
+          @complete="onCaptchaComplete"
+          class="pt-5 pb-5"
+        >
+          <div class="flex flex-col gap-2 w-full">
+            <div v-if="isLoadingPiiConsent" class="text-xs font-medium text-slate-400">
+              Загружаем актуальную редакцию согласия...
+            </div>
+            <div
+              v-else-if="piiConsentError"
+              class="rounded-lg bg-red-50 border border-red-200 text-red-600 text-xs flex items-start justify-between gap-3 shrink-0"
+            >
+              <span>{{ piiConsentError }}</span>
+              <button
+                type="button"
+                class="font-bold underline shrink-0"
+                @click="loadCurrentPiiConsent"
+              >
+                Повторить
+              </button>
+            </div>
 
-        <p v-if="captchaError" class="text-xs font-medium text-red-600">{{ captchaError }}</p>
+            <p class="text-xs leading-relaxed text-slate-500 min-w-0 flex-1">
+              <span class="font-bold">НАРИСУЙТЕ галочку</span>, чтобы дать
+              <a
+                v-if="piiConsentUrl"
+                :href="piiConsentUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="underline hover:text-blue-700 transition-colors wrap-break-words text-blue-900 font-bold"
+                >Согласие на обработку персональных данных</a
+              >
+              <span v-else>Согласие на обработку персональных данных</span>
+              в соответствии с
+              <RouterLink
+                :to="LEGAL_DOCS.privacy"
+                target="_blank"
+                rel="noopener"
+                class="underline hover:text-blue-700 transition-colors text-blue-900 font-bold"
+                >Политикой в отношении обработки персональных данных</RouterLink
+              >.
+            </p>
+          </div>
+        </CaptchaCheckmark>
 
         <!-- Кнопка отправки -->
         <button
