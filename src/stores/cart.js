@@ -59,20 +59,24 @@ export function useCart() {
     state.items.splice(0)
   }
 
-  function add(lesson) {
+  // Товар — любой product_id (урок или курс), ключ — product_id.
+  function add(item) {
     if (!state.ownerId) return { ok: false, reason: 'unauthorized' }
 
-    if (state.items.some((i) => i.lesson_id === lesson.lesson_id)) {
+    const key = item?.product_id
+    if (key === null || key === undefined || key === '') return { ok: false, reason: 'invalid' }
+
+    if (state.items.some((i) => i.product_id === key)) {
       return { ok: false, reason: 'duplicate' }
     }
 
-    state.items.push({ ...lesson })
+    state.items.push({ ...item })
     persist()
     return { ok: true }
   }
 
-  function remove(lessonId) {
-    const idx = state.items.findIndex((i) => i.lesson_id === lessonId)
+  function remove(productId) {
+    const idx = state.items.findIndex((i) => i.product_id === productId)
     if (idx !== -1) {
       state.items.splice(idx, 1)
       persist()
@@ -84,8 +88,8 @@ export function useCart() {
     persist()
   }
 
-  function has(lessonId) {
-    return state.items.some((i) => i.lesson_id === lessonId)
+  function has(productId) {
+    return state.items.some((i) => i.product_id === productId)
   }
 
   return {

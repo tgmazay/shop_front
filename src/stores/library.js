@@ -1,6 +1,6 @@
 import { computed, reactive } from 'vue'
 
-// Купленные уроки — тоже личные данные, поэтому ключ хранения по пользователю.
+// Купленные товары — тоже личные данные, поэтому ключ хранения по пользователю.
 const STORAGE_PREFIX = 'library:'
 
 const state = reactive({
@@ -55,14 +55,17 @@ export function useLibrary() {
     state.items.splice(0)
   }
 
-  function addMany(lessons) {
-    if (!state.ownerId || !Array.isArray(lessons)) return 0
+  // Ключ товара — product_id (урок или курс).
+  function addMany(products) {
+    if (!state.ownerId || !Array.isArray(products)) return 0
 
     let added = 0
 
-    for (const lesson of lessons) {
-      if (!state.items.some((i) => i.lesson_id === lesson.lesson_id)) {
-        state.items.push({ ...lesson, purchasedAt: new Date().toISOString() })
+    for (const item of products) {
+      const key = item?.product_id
+      if (key === null || key === undefined || key === '') continue
+      if (!state.items.some((i) => i.product_id === key)) {
+        state.items.push({ ...item, purchasedAt: new Date().toISOString() })
         added += 1
       }
     }
@@ -71,8 +74,8 @@ export function useLibrary() {
     return added
   }
 
-  function has(lessonId) {
-    return state.items.some((i) => i.lesson_id === lessonId)
+  function has(productId) {
+    return state.items.some((i) => i.product_id === productId)
   }
 
   return {

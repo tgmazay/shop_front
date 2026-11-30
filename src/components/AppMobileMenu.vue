@@ -3,6 +3,7 @@ import { watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
+import { useCart } from '@/stores/cart'
 
 const props = defineProps({
   isOpen: Boolean,
@@ -12,6 +13,7 @@ const emit = defineEmits(['close'])
 
 const router = useRouter()
 const authStore = useAuthStore()
+const cart = useCart()
 const { isAuthenticated } = storeToRefs(authStore)
 
 watch(
@@ -93,10 +95,10 @@ async function handleLogout() {
             >Главная</router-link
           >
           <router-link
-            to="/lessons"
+            to="/products"
             class="block hover:text-stone-900 py-3 border-b border-stone-100/50"
             @click="close"
-            >Уроки</router-link
+            >Каталог</router-link
           >
           <router-link
             to="/club"
@@ -192,10 +194,16 @@ async function handleLogout() {
             >
             <router-link
               to="/account/cart"
-              class="block hover:text-stone-900 py-3 border-b border-stone-100/50"
+              class="flex items-center justify-between hover:text-stone-900 py-3 border-b border-stone-100/50"
               @click="close"
-              >Корзина</router-link
             >
+              <span>Корзина</span>
+              <span
+                v-if="cart.count"
+                class="min-w-4 h-4 px-1 rounded-full bg-stone-900 text-white text-[10px] flex items-center justify-center"
+                >{{ cart.count }}</span
+              >
+            </router-link>
             <router-link
               to="/account/profile"
               class="block hover:text-stone-900 py-3 border-b border-stone-100/50"

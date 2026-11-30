@@ -18,9 +18,12 @@ export const API = {
     current: `${API_PREFIX}/pii-consents/current`,
     byId: (id) => `${API_PREFIX}/pii-consents/${encodeURIComponent(String(id))}`,
   },
-  // Каталог уроков на бэкенде живёт по /lessons, но этот путь совпадает
-  // с фронтенд-маршрутом /lessons. В dev оставляем его за /backend-прокси.
-  lessons: '/backend/lessons',
+  // Каталог (спека docs/openapi.yaml, «Товары»): общий список + товар по ID.
+  // type=lesson|course передаётся как query-параметр в самом запросе.
+  products: {
+    list: `${API_PREFIX}/products`,
+    byId: (id) => `${API_PREFIX}/products/${encodeURIComponent(String(id))}`,
+  },
 }
 
 export const CAPTCHA_PURPOSE = 'register'

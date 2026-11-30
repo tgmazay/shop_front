@@ -9,8 +9,8 @@ const { items, total, count, isEmpty, remove, clear } = useCart()
 const { addMany } = useLibrary()
 
 function handleCheckout() {
-  // В реальном приложении здесь будет редирект на платёжный шлюз.
-  // Для демонстрации переносим уроки в библиотеку и очищаем корзину.
+  // В реальном приложении здесь будет POST /api/purchase (см. docs/openapi.yaml).
+  // Для демонстрации переносим товары в библиотеку и очищаем корзину.
   addMany(items)
   clear()
   router.push('/account/library')
@@ -38,13 +38,13 @@ function handleCheckout() {
       </div>
       <h3 class="text-lg font-bold text-slate-600 mb-2">Корзина пуста</h3>
       <p class="text-sm text-slate-400 mb-6">
-        Добавьте видеоуроки из каталога, чтобы оформить покупку.
+        Добавьте уроки или курсы из каталога, чтобы оформить покупку.
       </p>
       <router-link
-        to="/lessons"
+        to="/products"
         class="inline-block px-6 py-3 bg-slate-600 text-white font-bold rounded-lg hover:bg-amber-600 transition-all duration-300"
       >
-        Перейти к урокам
+        Перейти в каталог
       </router-link>
     </div>
 
@@ -53,15 +53,15 @@ function handleCheckout() {
       <div class="bg-white rounded-2xl shadow-lg border border-indigo-100 overflow-hidden">
         <div class="p-6 border-b border-indigo-100 flex items-center justify-between">
           <h2 class="text-xl font-black text-slate-600 uppercase tracking-tight">
-            Уроки в корзине
+            Товары в корзине
           </h2>
           <span class="text-sm font-bold text-slate-400">{{ count }} шт.</span>
         </div>
 
         <ul class="divide-y divide-indigo-100">
           <li
-            v-for="lesson in items"
-            :key="lesson.lesson_id"
+            v-for="item in items"
+            :key="item.product_id"
             class="flex items-center gap-4 p-4 lg:p-6 hover:bg-slate-50 transition-colors"
           >
             <!-- Превью -->
@@ -69,11 +69,17 @@ function handleCheckout() {
               class="w-20 h-14 lg:w-28 lg:h-20 rounded-lg bg-slate-900 overflow-hidden shrink-0 relative"
             >
               <video
-                v-if="lesson.title_video_url"
-                :src="lesson.title_video_url"
+                v-if="item.title_video_url"
+                :src="item.title_video_url"
                 muted
                 class="w-full h-full object-cover opacity-80"
               ></video>
+              <img
+                v-else-if="item.cover_image_url"
+                :src="item.cover_image_url"
+                :alt="item.title"
+                class="w-full h-full object-cover opacity-90"
+              />
               <div v-else class="absolute inset-0 flex items-center justify-center bg-slate-800">
                 <svg
                   class="w-6 h-6 text-slate-600"
@@ -94,21 +100,24 @@ function handleCheckout() {
             <!-- Название -->
             <div class="grow min-w-0">
               <h3 class="font-bold text-slate-700 leading-tight line-clamp-2">
-                {{ lesson.title }}
+                {{ item.title }}
               </h3>
-              <p class="text-xs text-slate-400 mt-1 line-clamp-1">{{ lesson.description }}</p>
+              <p class="text-xs text-slate-400 mt-1 line-clamp-1">
+                {{ item.product_type === 'course' ? 'Курс' : 'Урок' }}
+                · {{ item.description }}
+              </p>
             </div>
 
             <!-- Цена -->
             <div class="text-base lg:text-lg font-black text-slate-600 whitespace-nowrap">
-              {{ formatPrice(lesson.price) }}
+              {{ formatPrice(item.price) }}
             </div>
 
             <!-- Удалить -->
             <button
-              @click="remove(lesson.lesson_id)"
+              @click="remove(item.product_id)"
               class="shrink-0 w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:bg-red-50 hover:text-red-500 transition-colors"
-              :aria-label="`Удалить ${lesson.title} из корзины`"
+              :aria-label="`Удалить ${item.title} из корзины`"
             >
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path

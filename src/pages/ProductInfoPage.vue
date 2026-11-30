@@ -1,14 +1,15 @@
 <script setup>
 // ============================================================
-//  LessonDetailPage.vue — «Подробнее о товаре» (видеоуроке)
-//  ЧАСТЬ 1/4: данные, загрузка, корзина, тост, контент
+//  ProductInfoPage.vue — «Подробнее о товаре» (урок или курс)
 //
 //  Роут (router/index.js):
-//  { path: '/lessons/:id', name: 'lesson-detail',
-//    component: () => import('@/pages/LessonDetailPage.vue') }
+//  { path: '/products/:id', name: 'product',
+//    component: () => import('@/pages/ProductInfoPage.vue') }
 //
-//  Переход с карточки в LessonsPage.vue:
-//  router.push(`/lessons/${lesson.lesson_id}`)
+//  Данные (docs/openapi.yaml, «Товары»):
+//  - product_type=lesson: product.lesson — превью (видео, картинка);
+//  - product_type=course: product.course — поток, программа, модули
+//    и уроки с drip-расписанием (unlocks_at = starts_at + unlock_days).
 // ============================================================
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -22,10 +23,47 @@ const { add, has } = useCart()
 const pageRef = ref(null)
 const detailsRef = ref(null)
 
-const lesson = ref(null)
+const product = ref(null)
 const related = ref([])
 const loading = ref(true)
 const error = ref(null)
+
+// --- Тип товара ---
+const isCourse = computed(() => product.value?.product_type === 'course')
+const isLesson = computed(() => !isCourse.value)
+
+// --- Превью урока (product_type=lesson) ---
+const videoUrl = computed(() => (isLesson.value ? product.value?.lesson?.title_video_url || '' : ''))
+const posterUrl = computed(
+  () => product.value?.lesson?.title_image_url || product.value?.cover_image_url || '',
+)
+
+// --- Курс (product_type=course, полный ответ «товар по ID») ---
+const course = computed(() => (isCourse.value ? product.value?.course ?? null : null))
+const courseModules = computed(() => course.value?.modules ?? [])
+const courseStartsAt = computed(
+  () => course.value?.starts_at || product.value?.course_starts_at || '',
+)
+const courseStartsAtLabel = computed(() =>
+  courseStartsAt.value
+    ? new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }).format(
+        new Date(courseStartsAt.value),
+      )
+    : '',
+)
+const unlockDaysLabel = (n) =>
+  n > 0
+    ? `открывается через ${n} ${plural(n, ['день', 'дня', 'дней'])} после старта`
+    : 'открывается в день старта'
+
+const plural = (n, [one, few, many]) => {
+  const abs = Math.abs(Number(n) || 0) % 100
+  const last = abs % 10
+  if (abs > 10 && abs < 20) return many
+  if (last > 1 && last < 5) return few
+  if (last === 1) return one
+  return many
+}
 
 // --- Контент платформы (fallback, если API не прислал свои поля) ---
 const DEFAULT_INCLUDES = [
@@ -34,12 +72,6 @@ const DEFAULT_INCLUDES = [
   'Список продуктов и реквизита',
   'Схема композиции к уроку',
   'Просмотр на любом устройстве',
-]
-const DEFAULT_REQUIREMENTS = [
-  'Камера или смартфон',
-  'Базовый набор посуды и фонов',
-  'Продукты по списку из урока',
-  '1–2 часа на практику',
 ]
 const STEPS = [
   {
@@ -61,15 +93,15 @@ const STEPS = [
 const FAQ = [
   {
     q: 'Как я получу доступ после оплаты?',
-    a: 'Сразу после оплаты урок появится в вашем личном кабинете — ссылку продублируем на почту. Доступ активируется автоматически, ждать подтверждения не нужно.',
+    a: 'Сразу после оплаты доступ откроется автоматически — товар появится в вашем личном кабинете, ссылку продублируем на почту. Ждать подтверждения не нужно.',
   },
   {
-    q: 'Доступ к уроку ограничен по времени?',
-    a: 'Нет. Это разовая покупка: урок остаётся в вашем кабинете навсегда. Возвращайтесь к нему перед любой съёмкой — без подписок и продлений.',
+    q: 'Доступ ограничен по времени?',
+    a: 'Нет. Это разовая покупка: материал остаётся в вашем кабинете. Для урока — навсегда, для курса — весь поток по drip-расписанию. Без подписок и продлений.',
   },
   {
-    q: 'Подойдёт ли урок новичку?',
-    a: 'Да. Материал построен по методике «Геометрия тарелки»: интуитивные приёмы разложены на понятные правила композиции, света и работы с реквизитом. Опыт съёмки не требуется.',
+    q: 'Подойдёт ли материал новичку?',
+    a: 'Да. Всё построено по методике «Геометрия тарелки»: интуитивные приёмы разложены на понятные правила композиции, света и работы с реквизитом. Опыт съёмки не требуется.',
   },
   {
     q: 'Можно ли смотреть с телефона или планшета?',
@@ -93,7 +125,7 @@ const AUTHOR = {
   bio: 'Фудстилист и фудфотограф. С 2013 года создаёт образы для рекламных кампаний брендов и ресторанов, сотрудничает с российскими и международными агентствами. Автор методики «Геометрия тарелки».',
 }
 
-// --- Нормализация ответа API (бэкенд может присылать только базовые поля) ---
+// --- Хелперы ---
 function toList(v) {
   if (Array.isArray(v)) return v.filter(Boolean)
   if (typeof v === 'string')
@@ -103,71 +135,60 @@ function toList(v) {
       .filter(Boolean)
   return []
 }
-function normalizeLesson(raw) {
-  const l = raw?.lesson ?? raw?.item ?? raw ?? {}
-  const price = Number(l.price) || 0
-  const oldPrice = Number(l.old_price) || 0
-  const chapters = (Array.isArray(l.chapters) ? l.chapters : [])
-    .map((c, i) => ({
-      time: Number(c?.time ?? c?.start) || 0,
-      title: c?.title ?? `Часть ${i + 1}`,
-    }))
-    .sort((a, b) => a.time - b.time)
-  return {
-    lesson_id: l.lesson_id ?? l.id ?? String(route.params.id),
-    title: l.title ?? 'Видеоурок по фудстайлингу',
-    description: l.description ?? '',
-    price,
-    old_price: oldPrice > price ? oldPrice : null,
-    video_url: l.video_url ?? l.title_video_url ?? '',
-    poster_url: l.poster_url ?? l.preview_image_url ?? '',
-    category: l.category ?? 'Фудстайлинг',
-    level: l.level ?? 'Любой уровень',
-    duration_label: l.duration ?? '',
-    what_you_learn: toList(l.what_you_learn ?? l.features),
-    includes: toList(l.includes).length ? toList(l.includes) : DEFAULT_INCLUDES,
-    requirements: toList(l.requirements).length ? toList(l.requirements) : DEFAULT_REQUIREMENTS,
-    details: toList(l.details ?? l.long_description),
-    chapters,
-  }
-}
 
 const paragraphs = computed(() => {
-  if (!lesson.value) return []
-  return lesson.value.details.length ? lesson.value.details : toList(lesson.value.description)
+  if (!product.value) return []
+  return toList(product.value.description)
 })
 const priceLabel = computed(() =>
-  lesson.value && lesson.value.price > 0 ? formatPrice(lesson.value.price) : 'Бесплатно',
-)
-const discount = computed(() =>
-  lesson.value?.old_price ? Math.round((1 - lesson.value.price / lesson.value.old_price) * 100) : 0,
+  product.value && Number(product.value.price) > 0 ? formatPrice(product.value.price) : 'Бесплатно',
 )
 const errorTitle = computed(() =>
-  error.value?.includes('не найден') ? 'Урок не найден' : 'Что-то пошло не так',
+  error.value?.includes('не найден') ? 'Товар не найден' : 'Что-то пошло не так',
 )
 
-// --- Загрузка урока (с защитой от гонки при быстрой смене id) ---
-let lessonReq = 0
-async function fetchLesson() {
-  const req = ++lessonReq
+// Состав блока «что входит» в карточке покупки
+const purchaseIncludes = computed(() => {
+  if (!product.value) return []
+  if (isCourse.value) {
+    const parts = []
+    if (course.value?.curriculum?.title) parts.push(`Программа: ${course.value.curriculum.title}`)
+    if (courseStartsAtLabel.value) parts.push(`Старт потока: ${courseStartsAtLabel.value}`)
+    if (product.value.module_count) {
+      parts.push(`${product.value.module_count} ${plural(product.value.module_count, ['модуль', 'модуля', 'модулей'])}`)
+    }
+    if (product.value.lesson_count) {
+      parts.push(`${product.value.lesson_count} ${plural(product.value.lesson_count, ['урок', 'урока', 'уроков'])}`)
+    }
+    parts.push('Уроки открываются по drip-расписанию')
+    parts.push('Просмотр на любом устройстве')
+    return parts
+  }
+  return DEFAULT_INCLUDES
+})
+
+// --- Загрузка товара (с защитой от гонки при быстрой смене id) ---
+let productReq = 0
+async function fetchProduct() {
+  const req = ++productReq
   loading.value = true
   error.value = null
-  lesson.value = null
+  product.value = null
   try {
-    const res = await fetch(`${API.lessons}/${route.params.id}`)
-    if (req !== lessonReq) return
+    const res = await fetch(API.products.byId(route.params.id))
+    if (req !== productReq) return
     if (res.status === 404) throw new Error('not-found')
     if (!res.ok) throw new Error('bad-response')
-    lesson.value = normalizeLesson(await res.json())
-    document.title = `${lesson.value.title} — Геометрия тарелки`
+    product.value = await res.json()
+    document.title = `${product.value.title} — VideoLessons`
   } catch (e) {
-    if (req !== lessonReq) return
+    if (req !== productReq) return
     error.value =
       e?.message === 'not-found'
-        ? 'Этот урок не найден или снят с публикации.'
-        : 'Не удалось загрузить урок. Проверьте соединение и попробуйте ещё раз.'
+        ? 'Этот товар не найден или снят с публикации.'
+        : 'Не удалось загрузить товар. Проверьте соединение и попробуйте ещё раз.'
   } finally {
-    if (req === lessonReq) loading.value = false
+    if (req === productReq) loading.value = false
   }
 }
 
@@ -175,32 +196,65 @@ async function fetchRelated() {
   const id = String(route.params.id)
   related.value = []
   try {
+    // Сетка: 5 плашек в ряд на десктопе (≥1024px) и 2×2 на мобильных.
+    // Запрашиваем на одну штуку больше: текущий товар тоже может попасть в
+    // выдачу, и после его исключения должно остаться ровно нужное число.
     const isMobile = window.innerWidth < 1024
-    const pageSize = isMobile ? 4 : 5
-    const res = await fetch(`${API.lessons}?page=1&pageSize=${pageSize}`)
+    const count = isMobile ? 4 : 5
+    const res = await fetch(`${API.products.list}?type=lesson&page=1&pageSize=${count + 1}`)
     if (!res.ok) return
     const data = await res.json()
     if (id !== String(route.params.id)) return
     related.value = (Array.isArray(data.items) ? data.items : [])
-      .filter((x) => String(x.lesson_id ?? x.id) !== id)
-      .slice(0, pageSize)
+      .filter((x) => String(x.product_id) !== id)
+      .slice(0, count)
       .map((x) => ({
-        lesson_id: x.lesson_id ?? x.id,
+        product_id: x.product_id,
+        product_type: 'lesson',
         title: x.title ?? 'Видеоурок',
         price: Number(x.price) || 0,
-        title_video_url: x.title_video_url ?? '',
+        lesson_id: x.lesson?.lesson_id ?? null,
+        title_video_url: x.lesson?.title_video_url ?? '',
+        cover_image_url: x.cover_image_url ?? x.lesson?.title_image_url ?? '',
       }))
   } catch {
-    /* похожие уроки — некритичный блок */
+    /* похожие товары — некритичный блок */
   }
 }
 
-// --- Корзина (логика как в LessonsPage) ---
-const inCart = computed(() => (lesson.value ? has(lesson.value.lesson_id) : false))
+// --- Корзина (ключ — product_id) ---
+const inCart = computed(() => (product.value ? has(product.value.product_id) : false))
 
-function addToCart(item) {
+function buildCartItem() {
+  const p = product.value
+  if (!p) return null
+  return {
+    product_id: p.product_id,
+    product_type: p.product_type,
+    title: p.title,
+    description: p.description ?? '',
+    price: Number(p.price) || 0,
+    cover_image_url: p.cover_image_url ?? p.lesson?.title_image_url ?? '',
+    lesson_id: p.lesson?.lesson_id ?? null,
+    title_video_url: p.lesson?.title_video_url ?? '',
+    course_starts_at: p.course?.starts_at ?? p.course_starts_at ?? null,
+  }
+}
+
+function addToCart() {
+  const item = buildCartItem()
   if (!item) return
   const result = add(item)
+  if (result?.reason === 'unauthorized') {
+    router.push({ path: '/login', query: { redirect: route.fullPath } })
+    return
+  }
+  if (result?.ok) showToast(`«${item.title}» добавлен в корзину`)
+  else showToast('Этот товар уже в корзине', 'info')
+}
+
+function relatedCard(item) {
+  const result = add({ ...item })
   if (result?.reason === 'unauthorized') {
     router.push({ path: '/login', query: { redirect: route.fullPath } })
     return
@@ -221,16 +275,16 @@ function showToast(message, tone = 'success') {
 }
 
 // --- Поделиться ---
-async function shareLesson() {
+async function shareProduct() {
   const url = window.location.href
-  const title = lesson.value?.title ?? 'Видеоурок'
+  const title = product.value?.title ?? 'Товар'
   try {
     if (navigator.share) {
       await navigator.share({ title, url })
       return
     }
     await navigator.clipboard.writeText(url)
-    showToast('Ссылка на урок скопирована')
+    showToast('Ссылка на товар скопирована')
   } catch (e) {
     if (e?.name !== 'AbortError') showToast('Не удалось поделиться ссылкой', 'info')
   }
@@ -254,14 +308,13 @@ function scrollToDetails() {
   detailsRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 function goToCart() {
-  router.push('/cart')
-} // поправь путь, если корзина живёт по другому адресу
+  router.push('/account/cart')
+}
 
 // ============================================================
-//  ЧАСТЬ 2/4: видеоплеер, главы, reveal-анимации, lifecycle
+//  Видеоплеер (только для товаров типа lesson)
 // ============================================================
 
-// --- ВИДЕОПЛЕЕР ---
 const heroRef = ref(null)
 const playerRef = ref(null)
 const videoRef = ref(null)
@@ -285,13 +338,15 @@ const progress = computed(() =>
 )
 const isEnded = computed(() => duration.value > 0 && currentTime.value >= duration.value - 0.3)
 const speedLabel = computed(() => `${String(speeds[speedIndex.value]).replace('.', ',')}×`)
-const durationLabel = computed(
-  () =>
-    lesson.value?.duration_label ||
-    (duration.value ? `${Math.round(duration.value / 60)} мин` : 'Видеоурок'),
+const durationLabel = computed(() =>
+  duration.value
+    ? `${Math.round(duration.value / 60)} мин`
+    : isLesson.value
+      ? 'Видеоурок'
+      : 'Курс',
 )
 const seekStyle = computed(() => ({
-  background: `linear-gradient(to right, #fbbf24 0%, #f97316 ${progress.value}%, rgba(255,255,255,0.18) ${progress.value}%, rgba(255,255,255,0.18) 100%)`,
+  background: `linear-gradient(to right, #f59e0b 0%, #f59e0b ${progress.value}%, rgba(255,255,255,0.18) ${progress.value}%, rgba(255,255,255,0.18) 100%)`,
 }))
 const volumeStyle = computed(() => {
   const p = muted.value ? 0 : volume.value * 100
@@ -331,7 +386,8 @@ function pauseVideo() {
   videoRef.value?.pause()
 }
 function togglePlay() {
-  playing.value ? pauseVideo() : playVideo()
+  if (playing.value) pauseVideo()
+  else playVideo()
 }
 
 function onPlay() {
@@ -381,19 +437,13 @@ function onSeekInput(e) {
   currentTime.value = t
   pokeUi()
 }
-function seekToSeconds(sec) {
+function seekBy(delta) {
   const v = videoRef.value
-  if (!v || videoFailed.value) return
-  const d = duration.value || v.duration || 0
-  const t = Math.min(Math.max(sec, 0), d ? Math.max(d - 0.25, 0) : sec)
+  if (!v || !duration.value || videoFailed.value) return
+  const t = Math.min(Math.max(currentTime.value + delta, 0), Math.max(duration.value - 0.25, 0))
   v.currentTime = t
   currentTime.value = t
   playVideo()
-}
-function seekBy(delta) {
-  const v = videoRef.value
-  if (!v || videoFailed.value) return
-  seekToSeconds(currentTime.value + delta)
   pokeUi()
 }
 function setVolume(e) {
@@ -449,27 +499,6 @@ function onPlayerKey(e) {
     seekBy(-5)
   } else if (k === 'm') toggleMute()
   else if (k === 'f') toggleFullscreen()
-}
-
-// --- Главы урока: клик перематывает превью ---
-const activeChapter = computed(() => {
-  const ch = lesson.value?.chapters ?? []
-  let idx = -1
-  for (let i = 0; i < ch.length; i++) if (currentTime.value >= ch[i].time - 0.3) idx = i
-  return idx
-})
-const chapterMarkers = computed(() => {
-  const ch = lesson.value?.chapters ?? []
-  if (!duration.value) return []
-  return ch
-    .filter((c) => c.time > 0 && c.time < duration.value)
-    .map((c) => ({ ...c, left: (c.time / duration.value) * 100 }))
-})
-function playChapter(i) {
-  const ch = lesson.value?.chapters?.[i]
-  if (!ch) return
-  seekToSeconds(ch.time)
-  playerRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
 // --- Превью похожих уроков по hover ---
@@ -544,7 +573,7 @@ function resetPlayer() {
   uiActive.value = true
 }
 
-watch(lesson, async (val) => {
+watch(product, async (val) => {
   resetPlayer()
   if (!val) {
     showBuyBar.value = false
@@ -563,7 +592,7 @@ watch(
     if (!id || id === old) return
     window.scrollTo(0, 0)
     faqOpen.value = 0
-    fetchLesson()
+    fetchProduct()
     fetchRelated()
   },
 )
@@ -571,7 +600,7 @@ watch(
 let prevTitle = ''
 onMounted(() => {
   prevTitle = document.title
-  fetchLesson()
+  fetchProduct()
   fetchRelated()
   document.addEventListener('fullscreenchange', onFullscreenChange)
 })
@@ -590,17 +619,17 @@ onUnmounted(() => {
   <div ref="pageRef" class="min-h-screen bg-slate-50 font-sans text-slate-900 pb-20 lg:pb-0">
     <!-- ===== СОСТОЯНИЕ: ЗАГРУЗКА ===== -->
     <div v-if="loading">
-      <section class="bg-slate-950">
+      <section class="bg-white">
         <div class="max-w-[1600px] mx-auto px-3 md:px-6 py-6 md:py-10">
-          <div class="h-4 w-64 max-w-full bg-slate-800 rounded animate-pulse mb-6"></div>
+          <div class="h-4 w-64 max-w-full bg-slate-200 rounded animate-pulse mb-6"></div>
           <div
-            class="mx-auto w-full max-w-[calc(60vh*1.7778)] aspect-video rounded-2xl bg-slate-800/80 animate-pulse flex items-center justify-center"
+            class="mx-auto w-full max-w-[106.668vh] aspect-video rounded-2xl bg-slate-200 animate-pulse flex items-center justify-center"
           >
-            <div class="w-20 h-20 rounded-full bg-slate-700"></div>
+            <div class="w-20 h-20 rounded-full bg-slate-300"></div>
           </div>
           <div class="mt-8 space-y-3 max-w-2xl">
-            <div class="h-8 md:h-12 bg-slate-800 rounded animate-pulse w-3/4"></div>
-            <div class="h-4 bg-slate-800 rounded animate-pulse w-1/2"></div>
+            <div class="h-8 md:h-12 bg-slate-200 rounded animate-pulse w-3/4"></div>
+            <div class="h-4 bg-slate-200 rounded animate-pulse w-1/2"></div>
           </div>
         </div>
       </section>
@@ -642,81 +671,45 @@ onUnmounted(() => {
         <p class="text-sm md:text-base text-slate-500 mb-6">{{ error }}</p>
         <div class="flex flex-col sm:flex-row items-center justify-center gap-3">
           <button
-            @click="fetchLesson"
+            @click="fetchProduct"
             class="px-6 py-3 bg-slate-600 text-white font-bold rounded-lg hover:bg-amber-600 transition-all duration-300 text-sm uppercase tracking-wide"
           >
             Попробовать снова
           </button>
           <RouterLink
-            to="/lessons"
+            to="/products"
             class="px-6 py-3 border-2 border-slate-300 text-slate-600 font-bold rounded-lg hover:border-slate-600 transition-all duration-300 text-sm uppercase tracking-wide"
           >
-            Ко всем урокам
+            Ко всем товарам
           </RouterLink>
         </div>
       </div>
     </div>
-
     <!-- ===== КОНТЕНТ ===== -->
-    <template v-else-if="lesson">
-      <!-- ШАПКА: ВИДЕО -->
-      <section ref="heroRef" class="relative bg-slate-950 text-white overflow-hidden">
-        <div class="absolute inset-0 pointer-events-none" aria-hidden="true">
-          <div
-            class="absolute -top-40 -left-40 w-[42rem] h-[42rem] rounded-full bg-amber-500/15 blur-3xl pg-drift"
-          ></div>
-          <div
-            class="absolute -bottom-52 -right-32 w-[38rem] h-[38rem] rounded-full bg-orange-600/15 blur-3xl pg-drift-slow"
-          ></div>
-          <div class="absolute inset-0 pg-grain opacity-[0.06]"></div>
-          <div
-            class="absolute bottom-0 inset-x-0 h-20 bg-linear-to-b from-transparent to-slate-50"
-          ></div>
-        </div>
-
-        <div class="relative z-10 max-w-[1600px] mx-auto px-3 md:px-6 pt-4 md:pt-6 pb-12 md:pb-16">
+    <template v-else-if="product">
+      <!-- ШАПКА: ВИДЕО / ОБЛОЖКА КУРСА -->
+      <section ref="heroRef" class="relative bg-white overflow-hidden">
+        <div class="relative max-w-[1600px] mx-auto px-3 md:px-6 pt-4 md:pt-6 pb-12 md:pb-16">
           <!-- Хлебные крошки + поделиться -->
-          <nav class="pg-enter flex items-center justify-between gap-3" aria-label="Хлебные крошки">
+          <nav class="flex items-center justify-between gap-3" aria-label="Хлебные крошки">
             <div
-              class="flex items-center gap-2 min-w-0 text-[10px] md:text-xs font-bold uppercase tracking-widest text-slate-400"
+              class="flex items-center gap-2 min-w-0 text-[10px] md:text-xs font-bold uppercase tracking-widest text-slate-500"
             >
-              <RouterLink to="/" class="hover:text-amber-400 transition-colors shrink-0"
+              <RouterLink to="/" class="hover:text-amber-600 transition-colors shrink-0"
                 >Главная</RouterLink
               >
-              <svg
-                class="w-3 h-3 shrink-0 text-slate-600"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                viewBox="0 0 24 24"
+              <span class="shrink-0 text-slate-300">/</span>
+              <RouterLink to="/products" class="hover:text-amber-600 transition-colors shrink-0"
+                >Каталог</RouterLink
               >
-                <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path>
-              </svg>
-              <RouterLink to="/lessons" class="hover:text-amber-400 transition-colors shrink-0"
-                >Уроки</RouterLink
-              >
-              <svg
-                class="w-3 h-3 shrink-0 text-slate-600"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                viewBox="0 0 24 24"
-              >
-                <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path>
-              </svg>
-              <span class="truncate text-slate-200">{{ lesson.title }}</span>
+              <span class="shrink-0 text-slate-300">/</span>
+              <span class="truncate text-slate-700">{{ product.title }}</span>
             </div>
             <button
-              @click="shareLesson"
-              class="hidden sm:flex items-center gap-2 px-3 py-2 rounded-lg border border-white/15 text-xs font-bold text-slate-300 hover:border-amber-400 hover:text-amber-300 transition-colors shrink-0"
+              @click="shareProduct"
+              class="hidden sm:flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 text-xs font-bold text-slate-600 hover:border-amber-500 hover:text-amber-600 transition-colors shrink-0"
             >
-              <svg
-                class="w-4 h-4"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                viewBox="0 0 24 24"
-              >
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                 <path
                   stroke-linecap="round"
                   stroke-linejoin="round"
@@ -727,29 +720,24 @@ onUnmounted(() => {
             </button>
           </nav>
 
-          <!-- Плеер: ширина ограничена так, чтобы высота не превышала ~60vh -->
+          <!-- Плеер (урок) -->
           <div
+            v-if="isLesson"
             ref="playerRef"
             tabindex="0"
             role="region"
-            aria-label="Видео-превью урока"
-            class="pg-enter relative mx-auto mt-4 md:mt-6 w-full max-w-[calc(60vh*1.7778)] aspect-video bg-black rounded-xl md:rounded-2xl overflow-hidden border border-white/10 shadow-2xl shadow-black/60 outline-none focus-visible:ring-2 focus-visible:ring-amber-400 select-none"
-            :style="{ animationDelay: '120ms' }"
+            aria-label="Видеоплеер"
+            @click="togglePlay"
             @keydown="onPlayerKey"
-            @mousemove="pokeUi"
-            @touchstart.passive="pokeUi"
+            class="relative group/player mx-auto w-full max-w-[106.668vh] mt-5 md:mt-6 aspect-video rounded-2xl overflow-hidden bg-slate-900 select-none"
           >
             <video
-              v-if="lesson.video_url && !videoFailed"
               ref="videoRef"
-              :src="lesson.video_url"
-              :poster="lesson.poster_url || undefined"
-              :muted="muted"
+              :src="videoUrl"
+              :poster="posterUrl || undefined"
               preload="metadata"
               playsinline
-              class="w-full h-full cursor-pointer"
-              :class="isFullscreen ? 'object-contain' : 'object-cover'"
-              @click="togglePlay"
+              class="w-full h-full object-contain"
               @play="onPlay"
               @pause="onPause"
               @timeupdate="onTime"
@@ -759,68 +747,28 @@ onUnmounted(() => {
               @playing="onPlaying"
               @error="onVideoError"
             ></video>
-
-            <!-- Fallback, если видео нет или оно не загрузилось -->
+            <!-- Ошибка видео -->
             <div
-              v-else
-              class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-900 text-slate-500"
+              v-if="videoFailed"
+              class="absolute inset-0 flex flex-col items-center justify-center gap-3 text-slate-400"
             >
-              <img
-                v-if="lesson.poster_url"
-                :src="lesson.poster_url"
-                alt=""
-                class="absolute inset-0 w-full h-full object-cover opacity-40"
-              />
-              <svg
-                class="relative w-14 h-14 md:w-20 md:h-20"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
+              <svg class="w-12 h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path
                   stroke-linecap="round"
                   stroke-linejoin="round"
                   stroke-width="1.5"
                   d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"
-                ></path>
+                />
               </svg>
-              <p class="relative text-xs md:text-sm font-bold uppercase tracking-widest">
-                {{ videoFailed ? 'Превью временно недоступно' : 'Видео-превью скоро появится' }}
-              </p>
+              <p class="text-sm">Видео временно недоступно</p>
             </div>
 
-            <!-- Верхние бейджи -->
+            <!-- Спиннер буферизации -->
             <div
-              class="absolute top-0 inset-x-0 p-3 md:p-5 flex items-start justify-between gap-2 bg-linear-to-b from-black/70 to-transparent pointer-events-none transition-opacity duration-300"
-              :class="playing && !uiActive ? 'opacity-0' : 'opacity-100'"
+              v-else-if="buffering && playing"
+              class="absolute inset-0 flex items-center justify-center bg-slate-900/30"
             >
-              <div class="flex flex-wrap items-center gap-2">
-                <span
-                  class="px-2.5 py-1 rounded bg-linear-to-r from-amber-400 to-orange-500 text-slate-950 text-[9px] md:text-[10px] font-black uppercase tracking-widest shadow-md"
-                  >Видеоурок</span
-                >
-                <span
-                  class="px-2.5 py-1 rounded bg-white/10 backdrop-blur border border-white/15 text-white text-[9px] md:text-[10px] font-bold uppercase tracking-widest"
-                  >{{ lesson.category }}</span
-                >
-              </div>
-              <span
-                class="px-2.5 py-1 rounded bg-white/10 backdrop-blur border border-white/15 text-[9px] md:text-[10px] font-bold uppercase tracking-widest text-slate-200"
-                >{{ lesson.level }}</span
-              >
-            </div>
-
-            <!-- Буферизация -->
-            <div
-              v-if="buffering"
-              class="absolute inset-0 flex items-center justify-center pointer-events-none"
-            >
-              <svg
-                class="animate-spin w-12 h-12 text-amber-400"
-                xmlns="http://www.w3.org/2000/svg"
-                fill="none"
-                viewBox="0 0 24 24"
-              >
+              <svg class="animate-spin w-12 h-12 text-white" fill="none" viewBox="0 0 24 24">
                 <circle
                   class="opacity-25"
                   cx="12"
@@ -832,122 +780,119 @@ onUnmounted(() => {
                 <path
                   class="opacity-75"
                   fill="currentColor"
-                  d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                  d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
                 ></path>
               </svg>
             </div>
 
-            <!-- Большая кнопка Play -->
+            <!-- Большая кнопка Play (до первого запуска) -->
             <button
-              v-if="!playing && !buffering && !videoFailed && lesson.video_url"
-              @click="playVideo"
-              class="absolute inset-0 flex flex-col items-center justify-center gap-4 group"
-              :class="started ? 'bg-black/20' : 'bg-black/35'"
-              :aria-label="isEnded ? 'Смотреть ещё раз' : 'Смотреть превью'"
+              v-else-if="!started && !playing"
+              @click.stop="playVideo"
+              class="absolute inset-0 flex items-center justify-center"
+              aria-label="Смотреть видео"
             >
-              <span class="relative flex items-center justify-center">
-                <span
-                  v-if="!started"
-                  class="absolute w-20 h-20 md:w-28 md:h-28 rounded-full bg-amber-400/30 animate-ping"
-                ></span>
-                <span
-                  class="relative w-16 h-16 md:w-24 md:h-24 rounded-full bg-linear-to-br from-amber-400 to-orange-500 text-slate-950 flex items-center justify-center shadow-2xl shadow-amber-500/40 transition-transform duration-300 group-hover:scale-110"
-                >
-                  <svg
-                    v-if="isEnded"
-                    class="w-7 h-7 md:w-10 md:h-10"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      d="M1 4v6h6M3.51 15a9 9 0 102.13-9.36L1 10"
-                    ></path>
-                  </svg>
-                  <svg
-                    v-else
-                    class="w-7 h-7 md:w-10 md:h-10 ml-1"
-                    fill="currentColor"
-                    viewBox="0 0 24 24"
-                  >
-                    <path d="M8 5v14l11-7z"></path>
-                  </svg>
-                </span>
-              </span>
               <span
-                class="text-[10px] md:text-xs font-black uppercase tracking-[0.25em] text-white/85 group-hover:text-amber-300 transition-colors"
+                class="w-16 h-16 md:w-20 md:h-20 rounded-full bg-amber-500/90 backdrop-blur flex items-center justify-center shadow-2xl group-hover/player:scale-105 transition-transform duration-300"
               >
-                {{ isEnded ? 'Смотреть ещё раз' : 'Смотреть превью' }}
+                <svg class="w-7 h-7 md:w-8 md:h-8 text-white ml-1" fill="currentColor" viewBox="0 0 24 24">
+                  <path d="M8 5v14l11-7z" />
+                </svg>
               </span>
             </button>
 
-            <!-- Контрол-бар -->
-            <div
-              v-if="lesson.video_url && !videoFailed"
-              class="absolute bottom-0 inset-x-0 px-3 md:px-5 pb-2.5 md:pb-4 pt-12 bg-linear-to-t from-black/85 via-black/40 to-transparent transition-opacity duration-300"
-              :class="playing && !uiActive ? 'opacity-0 pointer-events-none' : 'opacity-100'"
+            <!-- Полупрозрачный Play по центру во время паузы -->
+            <button
+              v-else-if="!playing && !isEnded"
+              @click.stop="playVideo"
+              class="absolute inset-0 flex items-center justify-center bg-slate-900/20"
+              aria-label="Продолжить"
             >
-              <div class="relative flex items-center h-4">
-                <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="0.1"
-                  :value="progress"
-                  @input="onSeekInput"
-                  class="pg-range"
-                  :style="seekStyle"
-                  aria-label="Перемотка видео"
-                />
-                <span
-                  v-for="m in chapterMarkers"
-                  :key="m.time"
-                  class="absolute top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-white/90 ring-2 ring-black/40 pointer-events-none"
-                  :style="{ left: m.left + '%' }"
-                  :title="m.title"
-                ></span>
-              </div>
-              <div class="flex items-center gap-1.5 md:gap-3 mt-1.5">
+              <span
+                class="w-14 h-14 rounded-full bg-white/90 flex items-center justify-center shadow-xl"
+              >
+                <svg class="w-6 h-6 text-slate-800 ml-0.5" fill="currentColor" viewBox="0 0 24 24">
+                  <path d="M8 5v14l11-7z" />
+                </svg>
+              </span>
+            </button>
+
+            <!-- Реплей после завершения -->
+            <button
+              v-else-if="isEnded"
+              @click.stop="onSeekInput({ target: { value: 0 } })"
+              class="absolute inset-0 flex items-center justify-center bg-slate-900/40"
+              aria-label="Смотреть заново"
+            >
+              <span
+                class="w-14 h-14 rounded-full bg-white/90 flex items-center justify-center shadow-xl"
+              >
+                <svg
+                  class="w-6 h-6 text-slate-800"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  viewBox="0 0 24 24"
+                >
+                  <path
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+                  />
+                </svg>
+              </span>
+            </button>
+
+            <!-- Нижняя панель управления -->
+            <div
+              :class="[
+                'absolute inset-x-0 bottom-0 px-3 md:px-4 pb-2.5 md:pb-3 pt-10 bg-gradient-to-t from-slate-950/85 to-transparent transition-opacity duration-300 z-10',
+                uiActive || !playing ? 'opacity-100' : 'opacity-0 pointer-events-none',
+              ]"
+              @click.stop
+            >
+              <!-- Скримббар -->
+              <input
+                type="range"
+                min="0"
+                max="100"
+                step="0.1"
+                class="pg-range w-full h-1"
+                :style="seekStyle"
+                :value="currentTime"
+                :disabled="!duration || videoFailed"
+                @input="onSeekInput"
+                aria-label="Перемотка"
+              />
+              <div class="flex items-center gap-2 md:gap-4 mt-2">
                 <button
                   @click="togglePlay"
-                  class="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
-                  :aria-label="playing ? 'Пауза' : 'Воспроизвести'"
+                  class="text-white hover:text-amber-400 transition-colors"
+                  :aria-label="playing ? 'Пауза' : 'Смотреть'"
                 >
-                  <svg
-                    v-if="!playing"
-                    class="w-5 h-5 ml-0.5"
-                    fill="currentColor"
-                    viewBox="0 0 24 24"
-                  >
-                    <path d="M8 5v14l11-7z"></path>
+                  <svg v-if="playing" class="w-5 h-5 md:w-6 md:h-6" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M6 4h4v16H6zM14 4h4v16h-4z" />
                   </svg>
-                  <svg v-else class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
-                    <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"></path>
+                  <svg v-else class="w-5 h-5 md:w-6 md:h-6" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M8 5v14l11-7z" />
                   </svg>
                 </button>
-                <span class="text-[10px] md:text-xs font-bold tabular-nums text-white/85">
-                  {{ formatTime(currentTime) }} <span class="text-white/40">/</span>
-                  {{ formatTime(duration) }}
+
+                <span class="text-white/80 text-xs tabular-nums min-w-[76px]">
+                  {{ formatTime(currentTime) }} / {{ formatTime(duration) }}
                 </span>
-                <div class="grow"></div>
-                <button
-                  @click="cycleSpeed"
-                  class="h-9 px-2.5 rounded-lg hover:bg-white/15 text-xs font-black tracking-wide transition-colors"
-                  :title="'Скорость воспроизведения: ' + speedLabel"
-                >
-                  {{ speedLabel }}
-                </button>
-                <div class="hidden md:flex items-center gap-2">
+
+                <div class="flex-1"></div>
+
+                <!-- Громкость -->
+                <div class="hidden sm:flex items-center gap-2">
                   <button
                     @click="toggleMute"
-                    class="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
+                    class="text-white/80 hover:text-white transition-colors"
                     :aria-label="muted ? 'Включить звук' : 'Выключить звук'"
                   >
                     <svg
-                      v-if="muted || volume === 0"
+                      v-if="muted"
                       class="w-5 h-5"
                       fill="none"
                       stroke="currentColor"
@@ -957,22 +902,16 @@ onUnmounted(() => {
                       <path
                         stroke-linecap="round"
                         stroke-linejoin="round"
-                        d="M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6"
-                      ></path>
+                        d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.922 3.663 12 4.109 12 5.232V18.767c0 1.123-1.078 1.569-1.907.853L5.586 15z"
+                      />
+                      <path stroke-linecap="round" d="M16 9l5 6m0-6l-5 6" />
                     </svg>
-                    <svg
-                      v-else
-                      class="w-5 h-5"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      viewBox="0 0 24 24"
-                    >
+                    <svg v-else class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                       <path
                         stroke-linecap="round"
                         stroke-linejoin="round"
-                        d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14"
-                      ></path>
+                        d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.922 3.663 12 4.109 12 5.232v13.536c0 1.123-1.078 1.569-1.907.853L5.586 15z"
+                      />
                     </svg>
                   </button>
                   <input
@@ -981,106 +920,100 @@ onUnmounted(() => {
                     max="1"
                     step="0.05"
                     :value="muted ? 0 : volume"
-                    @input="setVolume"
-                    class="pg-range pg-range--thin w-20"
+                    class="pg-range pg-range--thin w-16"
                     :style="volumeStyle"
+                    @input="setVolume"
                     aria-label="Громкость"
                   />
                 </div>
+
+                <!-- Скорость -->
                 <button
-                  @click="toggleMute"
-                  class="md:hidden w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
-                  :aria-label="muted ? 'Включить звук' : 'Выключить звук'"
+                  @click="cycleSpeed"
+                  class="text-white/80 hover:text-white text-xs font-bold tabular-nums transition-colors"
+                  aria-label="Скорость воспроизведения"
                 >
-                  <svg
-                    v-if="muted || volume === 0"
-                    class="w-5 h-5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      d="M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6"
-                    ></path>
-                  </svg>
-                  <svg
-                    v-else
-                    class="w-5 h-5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07"
-                    ></path>
-                  </svg>
+                  {{ speedLabel }}
                 </button>
+
+                <!-- Полноэкранный режим -->
                 <button
                   @click="toggleFullscreen"
-                  class="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
-                  :aria-label="isFullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'"
+                  class="text-white/80 hover:text-white transition-colors"
+                  :aria-label="isFullscreen ? 'Свернуть' : 'На весь экран'"
                 >
                   <svg
-                    v-if="!isFullscreen"
+                    v-if="isFullscreen"
                     class="w-5 h-5"
                     fill="none"
                     stroke="currentColor"
                     stroke-width="2"
                     viewBox="0 0 24 24"
                   >
+                    <path
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      d="M9 9L4 4m0 0v5m0-5h5m7 11l5 5m0 0v-5m0 5h-5"
+                    />
+                  </svg>
+                  <svg v-else class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                     <path
                       stroke-linecap="round"
                       stroke-linejoin="round"
                       d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"
-                    ></path>
-                  </svg>
-                  <svg
-                    v-else
-                    class="w-5 h-5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      d="M9 4v5H4m11-5v5h5M9 20v-5H4m11 5v-5h5"
-                    ></path>
+                    />
                   </svg>
                 </button>
               </div>
             </div>
           </div>
 
-          <!-- Заголовок и мета -->
+          <!-- Обложка (курс) -->
           <div
-            class="pg-enter mt-6 md:mt-10 flex flex-col lg:flex-row lg:items-end justify-between gap-6"
-            :style="{ animationDelay: '240ms' }"
+            v-else
+            class="relative mx-auto mt-5 md:mt-6 w-full max-w-[106.668vh] aspect-video rounded-2xl overflow-hidden bg-slate-900"
           >
+            <img
+              :src="product.cover_image_url || posterUrl"
+              :alt="product.title"
+              class="w-full h-full object-cover"
+            />
+            <div
+              class="absolute top-0 inset-x-0 p-3 md:p-5 flex items-start justify-between gap-2 bg-linear-to-b from-black/70 to-transparent pointer-events-none"
+            >
+              <span
+                class="px-2.5 py-1 rounded bg-amber-500 text-slate-950 text-[9px] md:text-[10px] font-black uppercase tracking-widest shadow-md"
+                >Курс</span
+              >
+              <span
+                v-if="courseStartsAtLabel"
+                class="px-2.5 py-1 rounded bg-white/10 backdrop-blur border border-white/15 text-white text-[9px] md:text-[10px] font-bold uppercase tracking-widest"
+              >
+                Старт: {{ courseStartsAtLabel }}
+              </span>
+            </div>
+          </div>
+
+          <!-- Заголовок и мета -->
+          <div class="mt-6 md:mt-10 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
             <div class="min-w-0 max-w-3xl">
               <p
-                class="text-amber-400 text-[10px] md:text-xs font-black uppercase tracking-[0.3em] mb-2"
+                class="text-amber-600 text-[10px] md:text-xs font-black uppercase tracking-[0.3em] mb-2"
               >
-                Библиотека уроков • {{ lesson.category }}
+                {{ isCourse ? 'Каталог • Курс' : 'Каталог • Видеоурок' }}
               </p>
               <h1
-                class="text-3xl md:text-5xl uppercase tracking-tight leading-[1.05] wrap-break-words"
+                class="text-3xl md:text-5xl text-slate-600 uppercase tracking-tight leading-[1.05] wrap-break-words"
               >
-                {{ lesson.title }}
+                {{ product.title }}
               </h1>
               <div class="flex flex-wrap gap-2 mt-4 md:mt-5">
                 <span
-                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 border border-white/10 text-xs font-bold text-slate-200"
+                  v-if="isLesson"
+                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-50 border border-slate-200 text-xs font-bold text-slate-600"
                 >
                   <svg
-                    class="w-3.5 h-3.5 text-amber-400"
+                    class="w-3.5 h-3.5 text-amber-600"
                     fill="none"
                     stroke="currentColor"
                     stroke-width="2"
@@ -1092,18 +1025,26 @@ onUnmounted(() => {
                   {{ durationLabel }}
                 </span>
                 <span
-                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 border border-white/10 text-xs font-bold text-slate-200"
+                  v-if="isCourse && courseStartsAtLabel"
+                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-50 border border-slate-200 text-xs font-bold text-slate-600"
                 >
-                  <svg class="w-3.5 h-3.5 text-amber-400" fill="currentColor" viewBox="0 0 24 24">
-                    <path d="M4 18h4V10H4v8zm6 0h4V6h-4v12zm6 0h4V2h-4v16z"></path>
+                  <svg
+                    class="w-3.5 h-3.5 text-amber-600"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    viewBox="0 0 24 24"
+                  >
+                    <rect x="3" y="4" width="18" height="17" rx="2"></rect>
+                    <path stroke-linecap="round" d="M3 9h18M8 2v4M16 2v4"></path>
                   </svg>
-                  {{ lesson.level }}
+                  Старт: {{ courseStartsAtLabel }}
                 </span>
                 <span
-                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/5 border border-white/10 text-xs font-bold text-slate-200"
+                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-50 border border-slate-200 text-xs font-bold text-slate-600"
                 >
-                  <span class="text-amber-400 font-black text-sm leading-none">∞</span>
-                  Доступ навсегда
+                  <span class="text-amber-600 font-black text-sm leading-none">∞</span>
+                  {{ isCourse ? 'Доступ на весь поток' : 'Доступ навсегда' }}
                 </span>
               </div>
             </div>
@@ -1115,7 +1056,7 @@ onUnmounted(() => {
                     :key="i"
                     :src="a"
                     alt=""
-                    class="w-9 h-9 rounded-full object-cover ring-2 ring-slate-950"
+                    class="w-9 h-9 rounded-full object-cover ring-2 ring-white"
                   />
                 </div>
                 <div>
@@ -1132,14 +1073,14 @@ onUnmounted(() => {
                       ></path>
                     </svg>
                   </div>
-                  <p class="text-[11px] text-slate-300 font-medium mt-0.5">
+                  <p class="text-[11px] text-slate-500 font-medium mt-0.5">
                     500+ выпускников • 98% довольных
                   </p>
                 </div>
               </div>
               <button
                 @click="scrollToDetails"
-                class="flex items-center gap-2 px-5 py-3 rounded-lg border-2 border-white/20 text-sm font-bold uppercase tracking-wide text-slate-200 hover:border-amber-400 hover:text-amber-300 transition-colors"
+                class="flex items-center gap-2 px-5 py-3 rounded-lg border-2 border-slate-300 text-sm font-bold uppercase tracking-wide text-slate-600 hover:border-slate-600 hover:text-white transition-colors"
               >
                 Подробности и покупка
                 <svg
@@ -1160,21 +1101,11 @@ onUnmounted(() => {
           </div>
         </div>
       </section>
-
       <!-- ===== ПОДРОБНОСТИ + ПОКУПКА ===== -->
       <section
         ref="detailsRef"
         class="relative py-8 md:py-12 bg-slate-50 overflow-hidden scroll-mt-24"
       >
-        <div class="absolute inset-0 pointer-events-none" aria-hidden="true">
-          <div
-            class="absolute -top-24 right-0 w-[30rem] h-[30rem] rounded-full bg-amber-200/40 blur-3xl"
-          ></div>
-          <div
-            class="absolute bottom-0 -left-32 w-[26rem] h-[26rem] rounded-full bg-orange-100/60 blur-3xl"
-          ></div>
-        </div>
-
         <div
           class="relative max-w-[1600px] mx-auto px-3 md:px-6 grid lg:grid-cols-3 gap-6 md:gap-8 items-start"
         >
@@ -1189,20 +1120,19 @@ onUnmounted(() => {
                 О товаре
               </p>
               <h2 class="text-2xl md:text-3xl text-slate-600 mb-4 uppercase tracking-tight">
-                Об уроке
+                {{ isCourse ? 'Об курсе' : 'Об уроке' }}
               </h2>
               <template v-if="paragraphs.length">
                 <p
                   v-for="(p, i) in paragraphs"
                   :key="i"
                   class="text-[15px] md:text-base text-slate-600 leading-relaxed mb-4 last:mb-0"
-                  :class="i === 0 && 'pg-dropcap'"
                 >
                   {{ p }}
                 </p>
               </template>
               <p v-else class="text-[15px] md:text-base text-slate-600 leading-relaxed">
-                Подробное описание урока скоро появится. А пока посмотрите превью — оно показывает
+                Подробное описание скоро появится. А пока посмотрите превью — оно показывает
                 уровень съёмки и подачи материала.
               </p>
 
@@ -1224,175 +1154,72 @@ onUnmounted(() => {
               </div>
             </article>
 
-            <!-- Чему вы научитесь -->
+            <!-- Программа курса: модули и уроки по drip-расписанию -->
             <article
-              v-if="lesson.what_you_learn.length"
+              v-if="isCourse && courseModules.length"
               data-reveal
               class="bg-white rounded-xl md:rounded-2xl border border-indigo-100 shadow-sm p-5 md:p-8"
             >
-              <h2 class="text-2xl md:text-3xl text-slate-600 mb-5 uppercase tracking-tight">
-                Чему вы научитесь
+              <h2 class="text-2xl md:text-3xl text-slate-600 mb-2 uppercase tracking-tight">
+                Программа курса
               </h2>
-              <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-3">
-                <li
-                  v-for="(item, i) in lesson.what_you_learn"
-                  :key="i"
-                  class="flex items-start gap-3 text-sm text-slate-700 font-medium"
-                >
-                  <svg
-                    class="w-5 h-5 text-amber-500 shrink-0 mt-0.5"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2.5"
-                      d="M5 13l4 4L19 7"
-                    ></path>
-                  </svg>
-                  {{ item }}
-                </li>
-              </ul>
-            </article>
-
-            <!-- Программа урока: клик перематывает превью -->
-            <article
-              v-if="lesson.chapters.length"
-              data-reveal
-              class="bg-white rounded-xl md:rounded-2xl border border-indigo-100 shadow-sm p-5 md:p-8"
-            >
-              <div class="flex flex-wrap items-baseline justify-between gap-2 mb-4">
-                <h2 class="text-2xl md:text-3xl text-slate-600 uppercase tracking-tight">
-                  Программа урока
-                </h2>
-                <p class="text-xs text-slate-400">
-                  Нажмите на пункт — превью перемотается на этот момент
-                </p>
-              </div>
-              <ol class="space-y-1">
-                <li v-for="(c, i) in lesson.chapters" :key="i">
-                  <button
-                    @click="playChapter(i)"
-                    class="group w-full flex items-center gap-3 md:gap-4 p-3 md:p-4 rounded-lg border text-left transition-all duration-300"
-                    :class="
-                      activeChapter === i
-                        ? 'border-amber-400 bg-amber-50 shadow-sm'
-                        : 'border-transparent hover:border-indigo-100 hover:bg-slate-50'
-                    "
-                  >
-                    <span
-                      class="font-black text-lg w-8 shrink-0"
-                      :class="activeChapter === i ? 'text-amber-600' : 'text-slate-300'"
-                    >
-                      {{ String(i + 1).padStart(2, '0') }}
+              <p
+                v-if="course?.curriculum?.description"
+                class="text-[15px] md:text-base text-slate-600 leading-relaxed mb-5"
+              >
+                {{ course.curriculum.description }}
+              </p>
+              <ol class="space-y-4">
+                <li v-for="m in courseModules" :key="m.module_id" class="border border-indigo-100 rounded-xl p-4 md:p-5">
+                  <div class="flex flex-wrap items-baseline gap-2 mb-3">
+                    <span class="text-amber-600 text-xs font-black uppercase tracking-widest">
+                      Модуль {{ m.sort_order }}
                     </span>
-                    <span class="grow min-w-0">
-                      <span class="block text-sm font-bold text-slate-700">{{ c.title }}</span>
+                    <h3 class="text-base md:text-lg font-black text-slate-700">{{ m.title }}</h3>
+                  </div>
+                  <ul class="space-y-2">
+                    <li
+                      v-for="l in m.lessons"
+                      :key="l.lesson_id"
+                      class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-3 text-sm"
+                    >
+                      <span class="font-medium text-slate-700">
+                        {{ l.sort_order }}. {{ l.title }}
+                      </span>
                       <span
-                        v-if="activeChapter === i && started"
-                        class="block text-[10px] font-black uppercase tracking-widest text-amber-600 mt-0.5"
-                        >Сейчас в превью</span
+                        class="shrink-0 text-[11px] font-bold uppercase tracking-wide text-slate-400"
                       >
-                    </span>
-                    <span
-                      class="px-2 py-1 rounded text-xs font-bold tabular-nums shrink-0"
-                      :class="
-                        activeChapter === i
-                          ? 'bg-amber-100 text-amber-700'
-                          : 'bg-slate-100 text-slate-500'
-                      "
-                      >{{ formatTime(c.time) }}</span
-                    >
-                    <svg
-                      class="w-4 h-4 text-amber-500 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity"
-                      fill="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path d="M8 5v14l11-7z"></path>
-                    </svg>
-                  </button>
+                        {{ unlockDaysLabel(l.unlock_days) }}
+                      </span>
+                    </li>
+                  </ul>
                 </li>
               </ol>
             </article>
-
-            <!-- Что входит + что понадобится -->
-            <div data-reveal class="grid sm:grid-cols-2 gap-6">
-              <article
-                class="bg-white rounded-xl md:rounded-2xl border border-indigo-100 shadow-sm p-5 md:p-6"
-              >
-                <h3 class="text-sm font-black text-slate-600 uppercase tracking-widest mb-4">
-                  Что входит
-                </h3>
-                <ul class="space-y-3">
-                  <li
-                    v-for="(item, i) in lesson.includes"
-                    :key="i"
-                    class="flex items-start gap-3 text-sm text-slate-700 font-medium"
-                  >
-                    <svg
-                      class="w-5 h-5 text-amber-500 shrink-0 mt-0.5"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2.5"
-                        d="M5 13l4 4L19 7"
-                      ></path>
-                    </svg>
-                    {{ item }}
-                  </li>
-                </ul>
-              </article>
-              <article
-                class="bg-white rounded-xl md:rounded-2xl border border-indigo-100 shadow-sm p-5 md:p-6"
-              >
-                <h3 class="text-sm font-black text-slate-600 uppercase tracking-widest mb-4">
-                  Что понадобится
-                </h3>
-                <ul class="space-y-3">
-                  <li
-                    v-for="(item, i) in lesson.requirements"
-                    :key="i"
-                    class="flex items-start gap-3 text-sm text-slate-700 font-medium"
-                  >
-                    <span class="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0 mt-2"></span>
-                    {{ item }}
-                  </li>
-                </ul>
-              </article>
-            </div>
-
             <!-- Автор -->
             <article
               data-reveal
-              class="relative bg-slate-600 text-white rounded-xl md:rounded-2xl p-5 md:p-8 overflow-hidden"
+              class="bg-white rounded-xl md:rounded-2xl border border-indigo-100 shadow-sm p-5 md:p-8"
             >
-              <div
-                class="absolute -top-20 -right-20 w-64 h-64 rounded-full bg-amber-500/20 blur-3xl pointer-events-none"
-                aria-hidden="true"
-              ></div>
-              <div class="relative flex flex-col sm:flex-row gap-5">
+              <div class="flex flex-col sm:flex-row gap-5">
                 <img
                   :src="AUTHOR.photo"
                   :alt="AUTHOR.name"
-                  class="w-20 h-20 md:w-28 md:h-28 rounded-xl object-cover border-2 border-amber-400/60 shrink-0"
+                  class="w-20 h-20 md:w-28 md:h-28 rounded-xl object-cover border-2 border-slate-200 shrink-0"
                 />
                 <div class="min-w-0">
-                  <p class="text-[10px] font-black text-amber-400 uppercase tracking-[0.3em] mb-1">
-                    Автор урока
+                  <p class="text-[10px] font-black text-amber-600 uppercase tracking-[0.3em] mb-1">
+                    Автор
                   </p>
-                  <h3 class="text-xl md:text-2xl font-black mb-2">{{ AUTHOR.name }}</h3>
-                  <p class="text-sm text-slate-200 leading-relaxed mb-3">{{ AUTHOR.bio }}</p>
+                  <h3 class="text-xl md:text-2xl font-black text-slate-600 mb-2">
+                    {{ AUTHOR.name }}
+                  </h3>
+                  <p class="text-sm text-slate-600 leading-relaxed mb-3">{{ AUTHOR.bio }}</p>
                   <RouterLink
-                    to="/lessons"
-                    class="inline-flex items-center gap-2 text-sm font-bold text-amber-300 hover:text-amber-200 transition-colors"
+                    to="/products"
+                    class="inline-flex items-center gap-2 text-sm font-bold text-amber-600 hover:text-amber-700 transition-colors"
                   >
-                    Все уроки автора
+                    Ко всем товарам
                     <svg
                       class="w-4 h-4"
                       fill="none"
@@ -1450,40 +1277,32 @@ onUnmounted(() => {
               </div>
             </article>
           </div>
-
           <!-- Правая колонка: покупка (на мобильных — сразу под шапкой) -->
           <aside class="lg:sticky lg:top-24 space-y-4 order-1 lg:order-2" data-reveal>
             <div
-              class="bg-white rounded-2xl border-2 border-slate-200 shadow-xl shadow-slate-200/60 overflow-hidden"
+              class="bg-white rounded-2xl border-2 border-slate-200 shadow-xl shadow-slate-200/60"
             >
-              <div class="h-1.5 bg-linear-to-r from-amber-400 via-orange-500 to-rose-500"></div>
               <div class="p-5 md:p-7">
                 <p class="text-xs font-black text-amber-600 uppercase tracking-widest mb-2">
                   Разовая покупка
                 </p>
                 <div class="flex flex-wrap items-end gap-x-3 gap-y-1">
-                  <span class="text-4xl font-black text-slate-700">{{ priceLabel }}</span>
-                  <span v-if="lesson.old_price" class="text-lg text-slate-400 line-through">{{
-                    formatPrice(lesson.old_price)
-                  }}</span>
-                  <span
-                    v-if="discount > 0"
-                    class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 text-xs font-black"
-                    >−{{ discount }}%</span
-                  >
+                  <span class="text-4xl font-black text-slate-600">{{ priceLabel }}</span>
                 </div>
-                <p class="text-xs text-slate-500 mt-1">Один платёж — доступ к уроку навсегда</p>
+                <p class="text-xs text-slate-500 mt-1">
+                  {{ isCourse ? 'Один платёж — доступ на весь поток' : 'Один платёж — доступ к уроку навсегда' }}
+                </p>
 
                 <div class="border-t-2 border-dashed border-indigo-100 my-5"></div>
 
                 <ul class="space-y-2.5 mb-6">
                   <li
-                    v-for="(item, i) in lesson.includes"
+                    v-for="(item, i) in purchaseIncludes"
                     :key="i"
                     class="flex items-start gap-2.5 text-sm text-slate-700 font-medium"
                   >
                     <svg
-                      class="w-4.5 h-4.5 w-5 h-5 text-amber-500 shrink-0"
+                      class="w-5 h-5 text-amber-500 shrink-0"
                       fill="none"
                       stroke="currentColor"
                       viewBox="0 0 24 24"
@@ -1502,7 +1321,7 @@ onUnmounted(() => {
                 <!-- ГЛАВНАЯ КНОПКА: В КОРЗИНУ -->
                 <button
                   type="button"
-                  @click="addToCart(lesson)"
+                  @click="addToCart"
                   :disabled="inCart"
                   class="w-full py-4 px-6 rounded-lg font-bold uppercase tracking-wide text-sm flex items-center justify-center gap-2.5 transition-all duration-300"
                   :class="
@@ -1612,7 +1431,7 @@ onUnmounted(() => {
             </div>
 
             <button
-              @click="shareLesson"
+              @click="shareProduct"
               class="w-full flex items-center justify-center gap-2 py-3 rounded-xl border-2 border-dashed border-slate-300 text-slate-500 hover:border-amber-500 hover:text-amber-600 text-xs font-bold uppercase tracking-widest transition-colors"
             >
               <svg
@@ -1628,32 +1447,11 @@ onUnmounted(() => {
                   d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z"
                 ></path>
               </svg>
-              Поделиться уроком
+              Поделиться
             </button>
-
-            <div class="bg-amber-50 border border-amber-200 rounded-xl p-4 flex gap-3">
-              <svg
-                class="w-5 h-5 text-amber-600 shrink-0"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                ></path>
-              </svg>
-              <p class="text-xs text-amber-800 leading-relaxed">
-                Не уверены, что урок подойдёт? Напишите нам до покупки — подскажем по уровню
-                сложности и инвентарю.
-              </p>
-            </div>
           </aside>
         </div>
       </section>
-
       <!-- ===== ПОХОЖИЕ УРОКИ ===== -->
       <section v-if="related.length" class="py-8 md:py-12 bg-slate-100 border-t border-indigo-100">
         <div class="max-w-[1600px] mx-auto px-3 md:px-6">
@@ -1667,10 +1465,10 @@ onUnmounted(() => {
               </h2>
             </div>
             <RouterLink
-              to="/lessons"
+              to="/products"
               class="inline-flex items-center gap-2 text-sm font-bold text-amber-600 hover:text-amber-700 uppercase tracking-wide transition-colors"
             >
-              Все уроки
+              Все товары
               <svg
                 class="w-4 h-4"
                 fill="none"
@@ -1689,14 +1487,13 @@ onUnmounted(() => {
 
           <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 md:gap-6">
             <article
-              v-for="(r, i) in related"
-              :key="r.lesson_id"
+              v-for="r in related"
+              :key="r.product_id"
               data-reveal
-              :style="{ transitionDelay: i * 60 + 'ms' }"
               tabindex="0"
               class="group cursor-pointer bg-white rounded-lg md:rounded-xl border border-indigo-100 overflow-hidden shadow-sm hover:shadow-2xl hover:-translate-y-1 transition-all duration-300 outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-              @click="router.push(`/lessons/${r.lesson_id}`)"
-              @keydown.enter="router.push(`/lessons/${r.lesson_id}`)"
+              @click="router.push(`/products/${r.product_id}`)"
+              @keydown.enter="router.push(`/products/${r.product_id}`)"
               @mouseenter="relatedHover($event, true)"
               @mouseleave="relatedHover($event, false)"
             >
@@ -1710,6 +1507,16 @@ onUnmounted(() => {
                   preload="metadata"
                   class="w-full h-full object-cover opacity-85 group-hover:opacity-100 transition-opacity duration-500"
                 ></video>
+                <div
+                  v-else-if="r.cover_image_url"
+                  class="absolute inset-0"
+                >
+                  <img
+                    :src="r.cover_image_url"
+                    alt=""
+                    class="w-full h-full object-cover opacity-85 group-hover:opacity-100 transition-opacity duration-500"
+                  />
+                </div>
                 <div
                   v-else
                   class="absolute inset-0 flex items-center justify-center text-slate-600"
@@ -1742,16 +1549,16 @@ onUnmounted(() => {
                   }}</span>
                   <button
                     type="button"
-                    @click.stop="addToCart(r)"
-                    :disabled="has(r.lesson_id)"
+                    @click.stop="relatedCard(r)"
+                    :disabled="has(r.product_id)"
                     class="px-2.5 py-2 text-[9px] md:text-[10px] font-bold uppercase tracking-widest rounded-lg transition-all duration-300 disabled:cursor-default"
                     :class="
-                      has(r.lesson_id)
+                      has(r.product_id)
                         ? 'bg-slate-200 text-slate-500'
                         : 'bg-slate-600 text-white hover:bg-amber-600'
                     "
                   >
-                    {{ has(r.lesson_id) ? '✓ В корзине' : 'В корзину' }}
+                    {{ has(r.product_id) ? '✓ В корзине' : 'В корзину' }}
                   </button>
                 </div>
               </div>
@@ -1760,33 +1567,32 @@ onUnmounted(() => {
         </div>
       </section>
     </template>
-
     <!-- ===== МОБИЛЬНАЯ ПАНЕЛЬ ПОКУПКИ ===== -->
     <div
-      v-if="lesson && !loading && !error"
+      v-if="product"
       class="lg:hidden fixed bottom-0 inset-x-0 z-40 transition-transform duration-300"
       :class="showBuyBar ? 'translate-y-0' : 'translate-y-full'"
       :aria-hidden="!showBuyBar"
     >
       <div
-        class="bg-slate-900/95 backdrop-blur-md border-t border-white/10 px-4 py-3 flex items-center gap-3"
+        class="bg-white/95 backdrop-blur-md border-t border-slate-200 px-4 py-3 flex items-center gap-3"
         style="padding-bottom: calc(0.75rem + env(safe-area-inset-bottom))"
       >
         <div class="shrink-0">
-          <div class="text-lg font-black text-white leading-none">{{ priceLabel }}</div>
+          <div class="text-lg font-black text-slate-600 leading-none">{{ priceLabel }}</div>
           <span class="text-[9px] text-slate-400 uppercase tracking-widest font-bold"
-            >доступ навсегда</span
+            >{{ isCourse ? 'доступ на весь поток' : 'доступ навсегда' }}</span
           >
         </div>
         <button
           type="button"
-          @click="addToCart(lesson)"
+          @click="addToCart"
           :disabled="inCart"
           class="grow py-3 rounded-lg font-bold uppercase text-xs tracking-widest transition-all duration-300"
           :class="
             inCart
               ? 'bg-emerald-600 text-white cursor-default'
-              : 'bg-linear-to-r from-amber-500 to-orange-500 text-slate-950 hover:brightness-110 shadow-lg shadow-amber-900/40'
+              : 'bg-slate-600 text-white hover:bg-amber-600 shadow-lg'
           "
         >
           {{ inCart ? 'В корзине ✓' : 'В корзину' }}
@@ -1794,7 +1600,7 @@ onUnmounted(() => {
         <button
           v-if="inCart"
           @click="goToCart"
-          class="shrink-0 w-11 h-11 rounded-lg border border-white/20 text-white flex items-center justify-center hover:border-amber-400 hover:text-amber-300 transition-colors"
+          class="shrink-0 w-11 h-11 rounded-lg border border-slate-300 text-slate-600 flex items-center justify-center hover:border-amber-500 hover:text-amber-600 transition-colors"
           aria-label="Перейти в корзину"
         >
           <svg
@@ -1823,10 +1629,10 @@ onUnmounted(() => {
           v-if="toast"
           role="status"
           aria-live="polite"
-          class="pointer-events-auto flex items-center gap-3 max-w-xs md:max-w-sm px-4 py-3 rounded-xl shadow-2xl border text-sm font-bold"
+          class="pointer-events-auto flex items-center gap-3 max-w-xs md:max-w-sm px-4 py-3 rounded-xl shadow-xl border text-sm font-bold"
           :class="
             toast.tone === 'success'
-              ? 'bg-slate-900 text-white border-amber-400/40 shadow-amber-900/30'
+              ? 'bg-white text-slate-700 border-amber-300'
               : 'bg-white text-slate-700 border-indigo-100'
           "
         >
@@ -1834,13 +1640,13 @@ onUnmounted(() => {
             class="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
             :class="
               toast.tone === 'success'
-                ? 'bg-linear-to-br from-amber-400 to-orange-500 text-slate-950'
+                ? 'bg-amber-100 text-amber-600'
                 : 'bg-slate-100 text-slate-500'
             "
           >
             <svg
               v-if="toast.tone === 'success'"
-              class="w-4.5 h-4.5 w-5 h-5"
+              class="w-5 h-5"
               fill="none"
               stroke="currentColor"
               viewBox="0 0 24 24"
@@ -1874,91 +1680,7 @@ onUnmounted(() => {
   </div>
 </template>
 
-<style>
-/* Скроллбар в палитре сайта (глобально, как на HomePage) */
-html {
-  scrollbar-color: #f59e0b #0f172a;
-  scrollbar-width: thin;
-}
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-::-webkit-scrollbar-track {
-  background: #0f172a;
-}
-::-webkit-scrollbar-thumb {
-  background: linear-gradient(180deg, #f59e0b, #f97316);
-  border-radius: 8px;
-  border: 2px solid #0f172a;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #fbbf24;
-}
-</style>
-
 <style scoped>
-/* Зерно плёнки поверх шапки */
-.pg-grain {
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='160' height='160' filter='url(%23n)'/></svg>");
-  background-size: 160px 160px;
-}
-
-/* Дрейфующие световые пятна */
-@keyframes pg-drift {
-  0%,
-  100% {
-    transform: translate(0, 0) scale(1);
-  }
-  50% {
-    transform: translate(40px, -30px) scale(1.08);
-  }
-}
-.pg-drift {
-  animation: pg-drift 14s ease-in-out infinite;
-}
-.pg-drift-slow {
-  animation: pg-drift 22s ease-in-out infinite reverse;
-}
-
-/* Каскадное появление шапки */
-@keyframes pg-enter {
-  from {
-    opacity: 0;
-    transform: translateY(16px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.pg-enter {
-  animation: pg-enter 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-/* Появление секций при скролле (классы навешивает IntersectionObserver) */
-.reveal {
-  opacity: 0;
-  transform: translateY(24px);
-  transition:
-    opacity 0.7s ease,
-    transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
-}
-.revealed {
-  opacity: 1;
-  transform: none;
-}
-
-/* Буквица в первом абзаце описания */
-.pg-dropcap::first-letter {
-  float: left;
-  font-size: 3.2em;
-  line-height: 0.85;
-  font-weight: 900;
-  color: #d97706;
-  padding-right: 0.12em;
-}
-
 /* Ползунки плеера: перемотка и громкость */
 .pg-range {
   -webkit-appearance: none;
@@ -2003,6 +1725,19 @@ html {
   box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.6);
 }
 
+/* Reveal-анимации при скролле */
+.reveal {
+  opacity: 0;
+  transform: translateY(24px);
+  transition:
+    opacity 0.6s ease,
+    transform 0.6s ease;
+}
+.reveal.revealed {
+  opacity: 1;
+  transform: none;
+}
+
 /* Тост */
 .pg-toast-enter-active,
 .pg-toast-leave-active {
@@ -2012,18 +1747,5 @@ html {
 .pg-toast-leave-to {
   opacity: 0;
   transform: translateY(14px) scale(0.96);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pg-drift,
-  .pg-drift-slow,
-  .pg-enter {
-    animation: none;
-  }
-  .reveal {
-    opacity: 1;
-    transform: none;
-    transition: none;
-  }
 }
 </style>

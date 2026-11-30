@@ -26,13 +26,6 @@ export default defineConfig({
         target: 'http://192.168.1.124:8000', // Ваш Go-сервер
         changeOrigin: true,
       },
-      // Каталог уроков на бэкенде — /lessons. В dev он идёт через /backend,
-      // чтобы не конфликтовать с одноимённым фронтенд-маршрутом /lessons.
-      '/backend': {
-        target: 'http://192.168.1.124:8000',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/backend/, ''),
-      },
     },
   },
 })

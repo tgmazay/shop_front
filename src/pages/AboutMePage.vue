@@ -121,10 +121,10 @@ function handleSubmit() {
 
             <div class="flex flex-wrap gap-4 pt-4">
               <router-link
-                to="/lessons"
+                to="/products"
                 class="px-6 py-4 bg-slate-600 text-white font-bold rounded-lg hover:bg-amber-600 transition-all duration-300 shadow-lg shadow-slate-900/20 hover:-translate-y-0.5 uppercase tracking-wide text-sm"
               >
-                К урокам
+                В каталог
               </router-link>
               <router-link
                 to="/training"

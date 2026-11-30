@@ -3,10 +3,12 @@ import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import { useUser } from '@/stores/user'
+import { useCart } from '@/stores/cart'
 
 const { state: user, initials } = useUser()
 const router = useRouter()
 const authStore = useAuthStore()
+const cart = useCart()
 
 // storeToRefs сохраняет реактивность при деструктуризации
 const { isAuthenticated } = storeToRefs(authStore)
@@ -52,7 +54,7 @@ async function handleLogout() {
       >
         <router-link to="/" class="hover:text-stone-900 transition py-8">Главная</router-link>
 
-        <router-link to="/lessons" class="hover:text-stone-900 transition py-8">Уроки</router-link>
+        <router-link to="/products" class="hover:text-stone-900 transition py-8">Каталог</router-link>
         <router-link to="/club" class="hover:text-stone-900 transition py-8">Клуб</router-link>
 
         <!-- Выпадающее меню: Услуги (Исправлено на тег span, так как это просто триггер ховера) -->
@@ -159,7 +161,7 @@ async function handleLogout() {
             class="text-xs font-medium uppercase tracking-widest text-stone-500 hover:text-stone-900 transition"
           >
             <div
-              class="mt-3 inline-flex items-center justify-center w-8 h-8 rounded-full bg-slate-100 text-slate-400 mb-4"
+              class="relative mt-3 inline-flex items-center justify-center w-8 h-8 rounded-full bg-slate-100 text-slate-400 mb-4"
             >
               <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path
@@ -169,6 +171,12 @@ async function handleLogout() {
                   d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z"
                 />
               </svg>
+              <span
+                v-if="cart.count"
+                class="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-stone-900 text-white text-[10px] flex items-center justify-center"
+              >
+                {{ cart.count }}
+              </span>
             </div>
           </router-link>
 
