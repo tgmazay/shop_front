@@ -1,11 +1,20 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
+
+// Сессия восстанавливается параллельно с монтированием: если токен
+// пришёл, пока пользователь уже на форме входа, уводим его по назначению
+watch(
+  () => authStore.isAuthenticated,
+  (isAuthenticated) => {
+    if (isAuthenticated) router.replace(resolveNextPath())
+  },
+)
 
 const form = ref({
   email: '',

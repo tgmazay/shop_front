@@ -4,28 +4,7 @@ import { useCart } from '@/stores/cart'
 import { useLibrary } from '@/stores/library'
 import { API } from '@/constants/api'
 
-type Profile = Record<string, any>
-
-interface SessionPayload {
-  access_token?: string | null
-  accessToken?: string | null
-  user?: Profile | null
-}
-
-interface LoginPayload {
-  email: string
-  password: string
-}
-
-interface RegisterPayload {
-  email: string
-  password: string
-  captchaSessionId: string
-  piiConsentId: number
-  points: Array<{ x: number; y: number; t: number }>
-}
-
-async function readJson(response: Response): Promise<any> {
+async function readJson(response) {
   const contentType = response.headers.get('content-type') || ''
 
   if (!contentType.includes('application/json')) return {}
@@ -33,7 +12,7 @@ async function readJson(response: Response): Promise<any> {
   return response.json().catch(() => ({}))
 }
 
-function extractErrorMessage(data: any, fallback: string): string {
+function extractErrorMessage(data, fallback) {
   if (!data) return fallback
   if (typeof data === 'string') return data
 
@@ -41,29 +20,83 @@ function extractErrorMessage(data: any, fallback: string): string {
 }
 
 // Исходы refresh по правилам бэкенда
-// (docs/backend_readme.md, «Сессии и refresh-токены» и «Чек-лист фронтенда»)
-type RefreshResult = 'ok' | 'unauthorized' | 'unavailable'
+// (docs/README.md, «Сессии и refresh-токены» и «Чек-лист фронтенда»)
 
-function sleep(ms: number) {
+// Таймауты запросов: refresh/профиль — короткие (ходят на старте и на 401),
+// логин/регистрация/обновление профиля — с запасом.
+const REFRESH_TIMEOUT_MS = 5000
+const REQUEST_TIMEOUT_MS = 10000
+// Старт-бюджет восстановления сессии: при мёртвой сети приложение
+// стартует в локальном состоянии, а не держит экран пустым.
+const STARTUP_REFRESH_BUDGET_MS = 7000
+
+function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+// Единая обёртка над fetch: таймаут + сетевые ошибки (TimeoutError,
+// «Failed to fetch») превращаем в понятное сообщение, чтобы формы
+// не показывали сырые err.message.
+async function timedFetch(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
+  try {
+    return await fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) })
+  } catch (err) {
+    if (err?.name === 'TimeoutError' || err instanceof TypeError) {
+      throw new Error('Не удалось связаться с сервером. Проверьте соединение.', {
+        cause: err,
+      })
+    }
+    throw err
+  }
+}
+
+// Стендовые часы для промиса: по истечении разрешается с 'timeout',
+// фоновая работа при этом не отменяется.
+function withBudget(promise, ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve('timeout'), ms)
+    promise.then(
+      (result) => {
+        clearTimeout(timer)
+        resolve(result)
+      },
+      () => {
+        clearTimeout(timer)
+        resolve('unavailable')
+      },
+    )
+  })
+}
+
 export const useAuthStore = defineStore('auth', () => {
-  const user = ref<Profile | null>(null)
+  const user = ref(null)
   // Access-токен живёт только в памяти: после F5 сессия восстанавливается
   // по HttpOnly refresh-cookie, поэтому XSS не может утащить его из storage
-  const accessToken = ref<string | null>(null)
+  const accessToken = ref(null)
   const isInitialized = ref(false)
   const isBusy = ref(false)
 
+  // Промис старта: разрешается, когда restoreSession вынес вердикт
+  // (в пределах старт-бюджета или нет). Роутер-guard ждёт его для
+  // защищённых роутов, т.к. приложение монтируется до восстановления
+  // сессии.
+  let resolveReady
+  const ready = new Promise((resolve) => {
+    resolveReady = resolve
+  })
+
+  function waitReady() {
+    return ready
+  }
+
   // Единственный источник правды: авторизован = есть токен
   const isAuthenticated = computed(() => Boolean(accessToken.value))
-  const userId = computed<string | null>(() => {
+  const userId = computed(() => {
     const id = user.value?.id ?? user.value?.user_id
     return id === null || id === undefined ? null : String(id)
   })
 
-  function authHeaders(): Record<string, string> {
+  function authHeaders() {
     return accessToken.value ? { Authorization: `Bearer ${accessToken.value}` } : {}
   }
 
@@ -102,18 +135,18 @@ export const useAuthStore = defineStore('auth', () => {
     syncUserStores()
   }
 
-  function setToken(token: string | null) {
+  function setToken(token) {
     // Никакого localStorage: токен доступен только в памяти вкладки
     accessToken.value = token || null
   }
 
-  function setUser(profile: Profile | null) {
+  function setUser(profile) {
     user.value = profile ? { ...profile } : null
     syncUserStores()
   }
 
   // Приводим ответ бэкенда (snake_case или camelCase) к состоянию стора
-  function applySession(payload: SessionPayload | null) {
+  function applySession(payload) {
     const token = payload?.access_token ?? payload?.accessToken ?? null
     if (token) setToken(token)
 
@@ -127,7 +160,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   // ============================================================
-  //  Refresh (docs/backend_readme.md, «Сессии и refresh-токены»
+  //  Refresh (docs/README.md, «Сессии и refresh-токены»
   //  + «Чек-лист фронтенда»)
   //
   //  POST /api/auth/refresh читает токен только из HttpOnly-cookie,
@@ -142,18 +175,40 @@ export const useAuthStore = defineStore('auth', () => {
   //  Single-flight: все одновременные 401 ждут один и тот же
   //  refresh, иначе получится гонка и лишние 409.
   // ============================================================
-  async function postRefresh(): Promise<RefreshResult> {
-    // 1 исходная попытка + до 3 повторов на 409 с задержкой 100–500 мс
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      if (attempt > 0) await sleep(100 + Math.floor(Math.random() * 400))
-      try {
-        const response = await fetch(API.auth.refresh, {
-          method: 'POST',
-          credentials: 'include', // HttpOnly refresh-cookie
-          signal: AbortSignal.timeout(5000),
-        })
+  // Задержка перед повтором refresh: сервер в 409 сообщает Retry-After
+  // (в секундах, открыт фронтенду через CORS) — ждём его (с потолком),
+  // а без заголовка падаем на случайные 100–500 мс из чек-листа спеки.
+  function retryDelayMs(response) {
+    const retryAfter = Number(response?.headers.get('Retry-After'))
+    if (Number.isFinite(retryAfter) && retryAfter > 0) {
+      return Math.min(retryAfter * 1000, 5000)
+    }
+    return 100 + Math.floor(Math.random() * 400)
+  }
 
-        if (response.status === 409) continue // TOKEN_ALREADY_ROTATED
+  async function postRefresh() {
+    // 1 исходная попытка + до 3 повторов на 409 с задержкой из Retry-After
+    let retryDelay
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (attempt > 0) {
+        await sleep(retryDelay ?? 100 + Math.floor(Math.random() * 400))
+      }
+      try {
+        const response = await timedFetch(
+          API.auth.refresh,
+          {
+            method: 'POST',
+            credentials: 'include', // HttpOnly refresh-cookie
+          },
+          REFRESH_TIMEOUT_MS,
+        )
+
+        if (response.status === 409) {
+          // TOKEN_ALREADY_ROTATED: гонка, cookie уже обновлена выигравшим
+          // запросом — повторяем после паузы, указанной сервером
+          retryDelay = retryDelayMs(response)
+          continue
+        }
         if (response.status === 401) {
           clearSession()
           return 'unauthorized'
@@ -174,13 +229,13 @@ export const useAuthStore = defineStore('auth', () => {
     return 'unavailable'
   }
 
-  let refreshInFlight: Promise<RefreshResult> | null = null
+  let refreshInFlight = null
 
   // Стандартная реакция на 401 от API: один single-flight refresh.
   // 'ok' — запрос повторить с новым токеном;
   // 'unauthorized' — состояние очищено, идти на логин;
   // 'unavailable' — заключения нет, остаться на локальном состоянии.
-  function refreshOnUnauthorized(): Promise<RefreshResult> {
+  function refreshOnUnauthorized() {
     if (!refreshInFlight) {
       refreshInFlight = postRefresh().finally(() => {
         refreshInFlight = null
@@ -189,14 +244,11 @@ export const useAuthStore = defineStore('auth', () => {
     return refreshInFlight
   }
 
-  async function loginWithPassword({
-    email,
-    password,
-  }: LoginPayload): Promise<{ user: Profile | null }> {
+  async function loginWithPassword({ email, password }) {
     isBusy.value = true
 
     try {
-      const response = await fetch(API.auth.login, {
+      const response = await timedFetch(API.auth.login, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include', // HttpOnly refresh-cookie
@@ -222,17 +274,11 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function registerWithPassword({
-    email,
-    password,
-    captchaSessionId,
-    piiConsentId,
-    points,
-  }: RegisterPayload): Promise<{ user: Profile | null }> {
+  async function registerWithPassword({ email, password, captchaSessionId, piiConsentId, points }) {
     isBusy.value = true
 
     try {
-      const response = await fetch(API.auth.register, {
+      const response = await timedFetch(API.auth.register, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include', // HttpOnly refresh-cookie
@@ -264,11 +310,11 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function linkYandexCode({ code }: { code: string }): Promise<{ user: Profile | null }> {
+  async function linkYandexCode({ code }) {
     isBusy.value = true
 
     try {
-      const response = await fetch(API.auth.yandex, {
+      const response = await timedFetch(API.auth.yandex, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
         credentials: 'include',
@@ -279,7 +325,7 @@ export const useAuthStore = defineStore('auth', () => {
       // пользователя и показываем понятное сообщение в интерфейсе.
       if (response.status === 404 || response.status === 501) {
         const unavailableError = new Error('Привязка Яндекс ID пока недоступна')
-        ;(unavailableError as Error & { code?: string }).code = 'YANDEX_LINK_UNAVAILABLE'
+        unavailableError.code = 'YANDEX_LINK_UNAVAILABLE'
         throw unavailableError
       }
 
@@ -313,18 +359,27 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       if (accessToken.value) {
         // Токен есть — проверяем, что он ещё валиден, и забираем профиль
-        const response = await fetch(API.profile, {
-          headers: authHeaders(),
-          credentials: 'include',
-          signal: AbortSignal.timeout(5000),
-        })
+        const response = await timedFetch(
+          API.profile,
+          { headers: authHeaders(), credentials: 'include' },
+          REFRESH_TIMEOUT_MS,
+        )
 
         const contentType = response.headers.get('content-type') || ''
         const isJson = contentType.includes('application/json')
 
         if (response.ok && isJson) {
-          const data = await response.json()
-          setUser(data.user ?? data)
+          // По спеке (ProfileResponse) профиль вложен в user; пустым
+          // объектом состояние не затираем — null-userId обнулил бы
+          // кэши корзины и библиотеки.
+          const data = await readJson(response)
+          const profile = data?.user
+          if (profile && typeof profile === 'object' && Object.keys(profile).length > 0) {
+            setUser(profile)
+          }
+          // Как и в postRefresh: без id от бэкенда привязываем личные
+          // данные к локальному владельцу, а не чистим их
+          ensureLocalOwner()
           return
         }
 
@@ -341,23 +396,27 @@ export const useAuthStore = defineStore('auth', () => {
       // Токена нет — восстанавливаем сессию по HttpOnly-cookie.
       // Те же правила, что и реакция на 401: гонка 409 — повторы,
       // 401 — чистка состояния (postRefresh делает это сам).
-      await postRefresh()
+      // Бюджет ограничивает время старта при медленной/мёртвой сети:
+      // приложение стартует в локальном состоянии, а опоздавший исход
+      // refresh применится через applySession (токен, профиль, кэши).
+      await withBudget(postRefresh(), STARTUP_REFRESH_BUDGET_MS)
     } catch (err) {
       // Бэкенд недоступен — не блокируем приложение
       console.warn('Не удалось восстановить сессию:', err)
     } finally {
       isInitialized.value = true
       isBusy.value = false
+      resolveReady?.()
     }
   }
 
-  async function updateProfile(patch: Profile) {
+  async function updateProfile(patch) {
     if (user.value) {
       user.value = { ...user.value, ...patch }
     }
 
     try {
-      const response = await fetch(`${API.profile}`, {
+      const response = await timedFetch(`${API.profile}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
         credentials: 'include',
@@ -374,7 +433,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function logout() {
     try {
-      await fetch(API.auth.logout, {
+      await timedFetch(API.auth.logout, {
         method: 'POST',
         headers: authHeaders(),
         credentials: 'include',
@@ -394,6 +453,7 @@ export const useAuthStore = defineStore('auth', () => {
     isBusy,
     userId,
     authHeaders,
+    waitReady,
     setToken,
     setUser,
     applySession,

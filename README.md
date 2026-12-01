@@ -40,12 +40,11 @@ src/
 ├── App.vue                  # Корневой компонент: шапка, футер, мобильное меню, корзина
 ├── router/index.js          # Роуты + guards (requiresAuth, guestOnly)
 ├── stores/
-│   ├── auth.ts              # Авторизация: login, register, yandex, refresh, logout
+│   ├── auth.js              # Авторизация: login, register, yandex, refresh, logout
 │   ├── cart.js              # Корзина (localStorage per user)
 │   ├── library.js           # Библиотека купленных товаров (localStorage per user)
 │   ├── format.js            # Утилиты форматирования
-│   ├── user.js              # Хранение данных пользователя
-│   └── counter.js           # Демо-стор из шаблона Vite (можно удалить)
+│   └── user.js              # Хранение данных пользователя
 ├── pages/                   # Страницы (route-level components)
 │   ├── HomePage.vue         # Лендинг: hero, about, courses, testimonials, CTA
 │   ├── LoginPage.vue
@@ -159,7 +158,8 @@ src/
 
 ## API (бэкенд)
 
-Единая точка правды — `src/constants/api.js`. Vite проксирует `/api` на Go-сервер.
+Единая точка правды — `src/constants/api.js`. Vite проксирует `/api` на Go-сервер;
+адрес задаётся переменной окружения `API_PROXY_TARGET` (по умолчанию `http://192.168.1.124:8000`).
 
 | Эндпоинт                        | Метод     | Описание                          |
 | ------------------------------- | --------- | --------------------------------- |

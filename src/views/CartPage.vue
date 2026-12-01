@@ -10,7 +10,7 @@ import { apiFetch } from '@/lib/http'
 
 const route = useRoute()
 const router = useRouter()
-const { items, total, count, isEmpty, has, clear, setItems } = useCart()
+const { items, total, count, isEmpty, has, setItems } = useCart()
 const { addMany } = useLibrary()
 const auth = useAuthStore()
 
@@ -131,12 +131,57 @@ function showToast(message, tone = 'success') {
 }
 onUnmounted(() => clearTimeout(toastTimer))
 
-function handleCheckout() {
-  // В реальном приложении здесь будет POST /api/purchase (см. docs/openapi.yaml).
-  // Для демонстрации переносим товары в библиотеку и очищаем корзину.
-  addMany(items)
-  clear()
-  router.push('/account/library')
+// «Перейти к оплате» — POST /api/purchase (спека docs/README.md,
+// «Покупка»): оплата эмулируется, но записи в базе — как при реальной:
+// в одной транзакции открывается доступ (урок → user_lessons,
+// курс → user_courses), создаются paid-заказы и корзина очищается
+// на сервере. Локальное состояние трогаем только после 200 — иначе
+// «купленный» товар может остаться и в корзине, и в библиотеке.
+const purchasing = ref(false)
+
+async function handleCheckout() {
+  if (purchasing.value || isEmpty.value) return
+  purchasing.value = true
+  try {
+    // 401 разбирает apiFetch: single-flight refresh + один повтор;
+    // мертва сессия — уже уведён на /login
+    const res = await apiFetch(API.purchase, { method: 'POST' })
+    if (res.status === 401) {
+      // Сессия мертва — apiFetch уже уводит на /login (тост не нужен);
+      // иначе сеть — состояние не меняем, остаёмся на странице корзины
+      if (auth.isAuthenticated) showToast('Не удалось оформить покупку', 'info')
+      return
+    }
+    if (res.status === 409) {
+      // ALREADY_OWNED: доступ к товару появился между добавлением в
+      // корзину и покупкой — покупка не завершена, пересинхронизируемся
+      showToast('Некоторые товары уже куплены', 'info')
+      fetchCart()
+      return
+    }
+    if (res.status === 400) {
+      // CART_EMPTY: на сервере корзина пуста (например, очистили из
+      // соседней вкладки) — покупка не проведена, пересинхронизируемся
+      showToast('Корзина уже пуста', 'info')
+      fetchCart()
+      return
+    }
+    if (!res.ok) {
+      showToast('Не удалось оформить покупку', 'info')
+      return
+    }
+    // 200 — PurchaseResult { orders, total }: доступ открыт, корзина
+    // очищена сервером; товары текущей вкладки — в библиотеку
+    addMany(items)
+    setItems([]) // серверная корзина пуста → кэш; storage-событие
+    // обновит соседние вкладки
+    showToast('Покупка оформлена')
+    router.push('/account/library')
+  } catch {
+    showToast('Не удалось оформить покупку', 'info')
+  } finally {
+    purchasing.value = false
+  }
 }
 </script>
 
@@ -273,9 +318,10 @@ function handleCheckout() {
             </button>
             <button
               @click="handleCheckout"
-              class="px-8 py-3 bg-slate-600 text-white font-bold rounded-lg hover:bg-amber-600 transition-all duration-300 shadow-md"
+              :disabled="purchasing"
+              class="px-8 py-3 bg-slate-600 text-white font-bold rounded-lg hover:bg-amber-600 transition-all duration-300 shadow-md disabled:opacity-60"
             >
-              Перейти к оплате
+              {{ purchasing ? 'Оформление…' : 'Перейти к оплате' }}
             </button>
           </div>
         </div>

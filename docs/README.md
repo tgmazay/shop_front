@@ -30,9 +30,15 @@ Backend-сервис интернет-магазина на Go.
 │   │   ├── auth_email.go            # регистрация и вход по email
 │   │   ├── password.go              # forgot / reset / change password
 │   │   ├── profile.go               # профиль и обычные согласия
+│   │   ├── pii_consents.go          # публичный справочник PII-согласий
+│   │   ├── regular_consents.go      # переключение обычных согласий
 │   │   ├── captcha.go               # выдача капча-сессии
 │   │   ├── request.go               # decodeJSON
 │   │   ├── catalog.go               # каталог уроков
+│   │   ├── lesson.go                # урок по ID
+│   │   ├── products.go              # каталог товаров и товар по ID
+│   │   ├── lesson_access.go         # доступ к уроку и открытые уроки
+│   │   ├── cart.go                  # корзина и покупка (эмуляция оплаты)
 │   │   ├── health.go                # /healthz и /readyz
 │   │   ├── video.go                 # HLS-манифест и AES-ключ (заглушки)
 │   │   ├── payments.go              # вебхук Prodamus (заглушка)
@@ -41,16 +47,16 @@ Backend-сервис интернет-магазина на Go.
 │   │   ├── middleware.go            # RequireAuth, RequireAdmin, лог запросов
 │   │   ├── respond.go               # writeJSON / writeError
 │   │   ├── errors.go                # HTTP-коды и тексты ошибок
-│   │   ├── dto.go                   # UserDTO, запросы и ответы auth
+│   │   ├── dto.go                   # DTO запросов и ответов
 │   │   └── yandex.go                # пустая заглушка, публичный вход удалён
 │   ├── account/
-│   │   ├── interfaces.go            # UserStore, CaptchaVerifier, Mailer, TokenIssuer
+│   │   ├── interfaces.go            # UserStore, CaptchaVerifier, PasswordHasher, Mailer, TokenIssuer
 │   │   ├── service.go               # Register, Login, Forgot/Reset/ChangePassword
 │   │   └── service_test.go
 │   ├── captcha/
 │   │   ├── policy.go                # профили desktop/mobile и пороги
 │   │   ├── validate.go              # геометрия, ритм, page time
-│   │   ├── service.go               # Issue, VerifyAndConsume, points_hash
+│   │   ├── service.go               # Issue, VerifyAndConsume, HashPoints
 │   │   ├── errors.go
 │   │   └── validate_test.go
 │   ├── mailer/
@@ -89,8 +95,12 @@ Backend-сервис интернет-магазина на Go.
 │   ├── model/
 │   │   ├── user.go                  # User, роли
 │   │   ├── lesson.go                # Lesson, LessonPage
+│   │   ├── products.go              # Product, структура курса, ProductPage
+│   │   ├── lesson_access.go         # LessonAccess, MyLesson, MyLessonPage
+│   │   ├── cart.go                  # CartItem, Cart, Order, PurchaseResult
 │   │   ├── token.go                 # RevokeReason, CleanupResult
-│   │   ├── consent.go               # PIIConsent, RegularConsent
+│   │   ├── pii_consent.go           # PIIConsent
+│   │   ├── regular_consent.go       # RegularConsent
 │   │   ├── captcha.go               # CaptchaPoint, CaptchaSession
 │   │   ├── auth_token.go            # одноразовые токены
 │   │   └── identity.go              # привязки соцсетей
@@ -98,12 +108,16 @@ Backend-сервис интернет-магазина на Go.
 │   │   ├── store.go                 # пул соединений
 │   │   ├── errors.go                # DBError, коды, HasCode
 │   │   ├── lessons.go               # каталог
+│   │   ├── products.go              # каталог товаров и товар с курсом
+│   │   ├── lesson_access.go         # drip-доступ (user_courses/module_lessons)
+│   │   ├── cart.go                  # корзина и покупка: транзакция, доступ, paid-заказы
 │   │   ├── tokens.go                # refresh-токены и очистка
 │   │   ├── token_policy.go          # grace-окно ротации
 │   │   ├── users.go                 # пользователи и пароли
-│   │   ├── captcha.go               # капча-сессии и активное PII-согласие
+│   │   ├── captcha.go               # капча-сессии
 │   │   ├── auth_tokens.go           # одноразовые токены
-│   │   ├── consents.go              # обычные согласия
+│   │   ├── pii_consents.go          # версии PII-согласий
+│   │   ├── regular_consents.go      # обычные согласия
 │   │   ├── inet.go                  # inet и сравнение IP
 │   │   ├── inet_test.go
 │   │   └── token_policy_test.go
@@ -114,17 +128,20 @@ Backend-сервис интернет-магазина на Go.
 │       ├── client.go                # legacy-клиент Яндекс.ID, не подключён
 │       └── dto.go                   # DTO провайдера
 ├── migrations/
-│   ├── 0001_init.sql                # схема shop.*
-│   └── 0002_seed.sql                # справочники и демо-уроки
+│   ├── 0001_init.sql                # схема shop.*, включая PII-согласия
+│   ├── 0002_seed.sql                # справочники и демо-уроки
+│   ├── 0003_products_courses.sql    # товары, программы, потоки, drip-расписание
+│   └── 0004_cart.sql                # корзина пользователя (shop.cart_items)
 ├── docs/
-│   └── architecture.md              # карта кода, маршруты, «куда добавлять новое»
+│   ├── architecture.md              # карта кода, маршруты, «куда добавлять новое»
+│   └── openapi.yaml                 # OpenAPI 3.0: все эндпоинты, схемы запросов/ответов
 ├── deploy/
 │   └── Dockerfile                   # прод-образ: multi-stage, non-root
 ├── .github/workflows/ci.yml         # gofmt, vet, test, build
 ├── .devcontainer/
 │   ├── Dockerfile                   # dev-контейнер для VS Code
 │   └── devcontainer.json
-├── Makefile                         # build/run/test/lint/migrate-up
+├── Makefile                         # all/build/run/test/vet/fmt/lint/migrate-up/docker-build/clean
 ├── .env.example
 ├── go.mod
 ├── go.sum
@@ -138,6 +155,8 @@ Backend-сервис интернет-магазина на Go.
 
 Подробная карта кода, маршруты запросов, таблица «было → стало» и инструкции
 «куда добавлять новое» — в [`docs/architecture.md`](docs/architecture.md).
+Машиночитаемая спецификация всех эндпоинтов (OpenAPI 3.0, схемы запросов и
+ответов, коды ошибок) — в [`docs/openapi.yaml`](docs/openapi.yaml).
 
 ## Эндпоинты
 
@@ -146,11 +165,23 @@ Backend-сервис интернет-магазина на Go.
 | `GET` | `/healthz` | Liveness-проба (процесс жив) | Публичный |
 | `GET` | `/readyz` | Readiness-проба (проверяет БД) | Публичный |
 | `GET` | `/lessons` | Каталог уроков (пагинация `page`, `pageSize`) | Публичный |
+| `GET` | `/lessons/{lessonID}` | Один урок по ID | Публичный |
+| `GET` | `/api/products` | Каталог товаров (пагинация, фильтр `type=lesson\|course`) | Публичный |
+| `GET` | `/api/products/{productID}` | Товар по ID (курс — с полной программой и drip-время открытия) | Публичный |
+| `GET` | `/api/pii-consents/current` | ID действующей версии PII-согласия | Публичный |
+| `GET` | `/api/pii-consents/{pii_consent_id}` | Полная информация о версии PII-согласия | Публичный |
 | `POST` | `/api/auth/captcha/session` | Выдача сессии капчи (`register` / `password_reset`) | Публичный |
 | `POST` | `/api/auth/register` | Регистрация email + пароль + капча | Публичный |
 | `POST` | `/api/auth/login` | Вход по email и паролю | Публичный |
 | `POST` | `/api/auth/password/forgot` | Запрос сброса пароля (капча + email) | Публичный |
 | `POST` | `/api/auth/password/reset` | Сброс пароля по одноразовому токену | Публичный |
+| `GET` | `/api/lessons/{lessonID}/access` | Доступ к уроку: прямой (`user_lessons`) и drip по `user_courses` | Приватный |
+| `GET` | `/api/my/lessons` | Уроки, доступные пользователю сейчас (прямые + уже открытые drip) | Приватный |
+| `GET` | `/api/cart` | Корзина пользователя (товары, количество, итоговая сумма) | Приватный |
+| `PUT` | `/api/cart/items/{productID}` | Добавить товар в корзину (идемпотентно; уже купленный — `409 ALREADY_OWNED`) | Приватный |
+| `DELETE` | `/api/cart/items/{productID}` | Удалить один товар из корзины | Приватный |
+| `DELETE` | `/api/cart/items` | Очистить корзину целиком | Приватный |
+| `POST` | `/api/purchase` | «Оплатить» корзину: оплата эмулируется (Prodamus не вызывается), в базе — paid-заказы и открытый доступ, как при реальной покупке | Приватный |
 | `POST` | `/api/auth/password/change` | Смена пароля | Приватный |
 | `POST` | `/api/auth/refresh` | Новая пара токенов по refresh-cookie | Публичный |
 | `POST` | `/api/auth/logout` | Удаление сессии и очистка cookie | Публичный |
@@ -160,6 +191,11 @@ Backend-сервис интернет-магазина на Go.
 | `GET` | `/api/videos/{videoID}/stream.m3u8` | HLS-манифест видео | Приватный |
 | `GET` | `/api/videos/key/{videoID}` | AES-ключ шифрования | Приватный |
 | `POST` | `/api/admin/video/upload` | Загрузка видео | Админ |
+
+Покупка в приложении идёт через корзину: `POST /api/purchase` эмулирует
+оплату (в Prodamus ничего не отправляется), но записи в базе создаёт
+как при реальной — paid-заказы в `orders` и открытый доступ
+(`user_lessons` / `user_courses`).
 
 Вебхук, видео и загрузка пока не реализованы и отвечают `501 NOT_IMPLEMENTED`
 (а не `200` с пустым телом): платёжная система и клиент должны видеть, что
@@ -186,8 +222,10 @@ Backend-сервис интернет-магазина на Go.
 ```bash
 make migrate-up
 # или вручную:
-# psql "$DATABASE_URL" -f migrations/0001_init.sql
-# psql "$DATABASE_URL" -f migrations/0002_seed.sql
+# psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f migrations/0001_init.sql
+# psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f migrations/0002_seed.sql
+# psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f migrations/0003_products_courses.sql
+# psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f migrations/0004_cart.sql
 ```
 
 2. Задайте переменные окружения (см. ниже, шаблон — `.env.example`).
@@ -296,15 +334,15 @@ go run ./cmd/shop_server
 
 ### Соцсети (legacy)
 
-Публичный вход через Яндекс удалён. Переменные читаются конфигом, но не используются
-и **необязательны**; понадобятся при привязке соцсетей в профиле.
+Публичный вход через Яндекс удалён. Переменные читаются конфигом, но не используются;
+они **обязательны** для старта и понадобятся при привязке соцсетей в профиле.
 
 | Переменная | Обязательная | Описание |
 |---|---|---|
-| `YANDEX_CLIENT_ID` | Нет | Client ID приложения Яндекс.ID |
-| `YANDEX_CLIENT_SECRET` | Нет | Client secret приложения Яндекс.ID |
-| `YANDEX_TOKEN_URL` | Нет | Эндпоинт обмена кода на токен |
-| `YANDEX_LOGIN_INFO_URL` | Нет | Эндпоинт профиля пользователя |
+| `YANDEX_CLIENT_ID` | **Да** | Client ID приложения Яндекс.ID |
+| `YANDEX_CLIENT_SECRET` | **Да** | Client secret приложения Яндекс.ID |
+| `YANDEX_TOKEN_URL` | **Да** | Эндпоинт обмена кода на токен |
+| `YANDEX_LOGIN_INFO_URL` | **Да** | Эндпоинт профиля пользователя |
 
 ### CORS
 
@@ -398,6 +436,12 @@ PASSWORD_RESET_TTL=1h
 CAPTCHA_SESSION_TTL=5m
 CAPTCHA_MAX_ATTEMPTS=3
 
+# Соцсети (legacy): обязательны для старта
+YANDEX_CLIENT_ID=
+YANDEX_CLIENT_SECRET=
+YANDEX_TOKEN_URL=https://oauth.yandex.ru/token
+YANDEX_LOGIN_INFO_URL=https://login.yandex.ru/info?format=json
+
 # CORS
 CORS_ALLOWED_ORIGINS=http://localhost:3000
 CORS_ALLOWED_METHODS=GET,POST,PUT,PATCH,DELETE,OPTIONS
@@ -490,12 +534,15 @@ refresh token cleaner started {
 ## Регистрация и вход по email
 
 - `POST /api/auth/captcha/session` — выдать `captcha_session_id` для `register` или `password_reset`.
-  Для `register` в ответе есть `pii_consent_id`, `pii_consent_version`, `pii_consent_content`
-  и `pii_consent_url`, чтобы фронт показывал актуальную редакцию, а не хардкод.
+  Ответ содержит `captcha_session_id`, `purpose`, `expires_at`, `device_profile`.
+  Для `register` сессия запоминает действующую версию PII-согласия; её id фронт берёт
+  из `GET /api/pii-consents/current`, а текст и URL — из `GET /api/pii-consents/{id}`.
 - `POST /api/auth/register` — email, password, `captcha_session_id`, `pii_consent_id`, `points`.
+  `pii_consent_id` должен совпадать с версией, сохранённой в капча-сессии.
   Сразу возвращает access-токен и refresh-cookie.
 - `POST /api/auth/login` — email и password; неизвестный email обрабатывается так же, как неверный пароль.
-- `POST /api/auth/password/forgot` — капча + email; всегда `202`.
+- `POST /api/auth/password/forgot` — капча + email; `202`, если капча прошла
+  (ошибки капчи — `400` / `429`), наличие email не раскрывается.
 - `POST /api/auth/password/reset` — token + new_password; отзывает все сессии.
 - `POST /api/auth/password/change` — под Bearer-токеном; отзывает все сессии.
 - `GET /api/profile`, `PUT /api/profile/regular-consents/{id}` — профиль и обычные согласия.
@@ -518,8 +565,7 @@ refresh token cleaner started {
 - сессия одноразовая, живёт `CAPTCHA_SESSION_TTL`, после `CAPTCHA_MAX_ATTEMPTS` неудач закрывается.
 
 Алгоритм и пороги — [`internal/captcha/validate.go`](internal/captcha/validate.go) и
-[`internal/captcha/policy.go`](internal/captcha/policy.go), исходный концепт —
-[`docs/greencheck_captcha.html`](docs/greencheck_captcha.html).
+[`internal/captcha/policy.go`](internal/captcha/policy.go).
 
 ### Согласия
 
@@ -533,10 +579,13 @@ refresh token cleaner started {
 | `user_regular_consents` | Включение и отзыв обычных согласий в профиле |
 
 - Действующая версия PII — последняя по `created_at DESC, pii_consent_id DESC`; поля `active` нет.
+- `version` — display-поле (`'1.0'`, `'2026-01'`, `'v2'`), хранится текстом, ключом не является.
 - Версии неизменяемы: текст не редактируется, новая редакция — новая строка. `content_hash`
   считается БД из `content` и позволяет сверить редакцию.
-- `content`, `url`, IP и User-Agent — снимок на момент согласия. Изображение галочки не хранится:
-  доказательство — это событие «кто, когда, какую редакцию и с какого адреса принял».
+- `content` и `url` фиксируются в неизменяемой версии `pii_consents`; `user_pii_consents`
+  ссылается на неё и хранит снимок `ip`, `user_agent` и `captcha_session_id`.
+  Изображение галочки не хранится: доказательство — это событие «кто, когда,
+  какую редакцию и с какого адреса принял».
 - Отзыв PII-согласия не автоматизирован: пользователь пишет администратору, так как цифровые
   товары уже выданы.
 - Маркетинг включается и выключается отдельно, галочкой в профиле.
@@ -545,7 +594,7 @@ refresh token cleaner started {
 
 Публичный маршрут `POST /api/auth/yandex` удалён, [`internal/api/yandex.go`](internal/api/yandex.go) —
 пустая заглушка. Переменные `YANDEX_*` остались в конфиге для будущей привязки соцсетей
-в профиле и необязательны.
+в профиле и обязательны для старта.
 
 Исторические детали (`provider_id` в теле запроса, `users_pk_2`, `pii_consent` в запросе)
 больше не соответствуют схеме: пользователи ищутся по `users.email`, а привязки соцсетей —
@@ -962,6 +1011,9 @@ IP-условие будет совпадать всегда, и решение 
 ## Зависимости
 
 - `github.com/go-chi/chi/v5` — HTTP-роутер
+- `github.com/go-chi/cors` — CORS-middleware
 - `github.com/jackc/pgx/v5` — драйвер PostgreSQL
 - `github.com/golang-jwt/jwt/v5` — JWT access-токены
+- `golang.org/x/crypto` — bcrypt для паролей
+- `github.com/fatih/color` — цвета в pretty-логах
 - Стандартная библиотека Go (`database/sql`, `log/slog`, `net/http`)

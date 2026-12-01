@@ -21,6 +21,17 @@ export default defineConfig([
     },
   },
 
+  // Конфиги Vite исполняются в Node, а не в браузере
+  {
+    name: 'app/node-configs',
+    files: ['vite.config.js'],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+      },
+    },
+  },
+
   js.configs.recommended,
   ...pluginVue.configs['flat/essential'],
 

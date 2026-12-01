@@ -13,11 +13,13 @@ const pinia = createPinia()
 
 app.use(pinia)
 
-// Восстанавливаем сессию до установки роутера: тогда guard'ы и шапка
-// сразу видят актуальный статус авторизации и не мигают «гостем»
 const auth = useAuthStore(pinia)
 
-auth.restoreSession().finally(() => {
-  app.use(router)
-  app.mount('#app')
-})
+app.use(router)
+app.mount('#app')
+
+// Сессию восстанавливаем параллельно с монтированием: время старта
+// ограничено старт-бюджетом в сторе, а guard защищённых роутов ждёт
+// вердикт через auth.waitReady() — пустой экран больше не зависит от
+// доступности бэкенда
+auth.restoreSession()

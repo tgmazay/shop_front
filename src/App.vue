@@ -1,11 +1,9 @@
-<script setup lang="ts">
+<script setup>
 import { ref } from 'vue'
-// import { useAuthStore } from '@/stores/auth'
 import AppHeader from '@/components/AppHeader.vue'
 import AppFooter from '@/components/AppFooter.vue'
 import AppMobileMenu from '@/components/AppMobileMenu.vue'
 
-// const auth = useAuthStore()
 const isMobileMenuOpen = ref(false)
 
 function openMobileMenu() {

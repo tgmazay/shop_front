@@ -22,8 +22,10 @@ export default defineConfig({
     proxy: {
       // Бэкенд уже отдаёт API по /api, поэтому путь не переписываем:
       // Path=/api/auth у refresh-cookie должен совпадать с адресом запроса.
+      // Адрес Go-сервера задаётся API_PROXY_TARGET (LAN-IP меняются),
+      // без переменной — текущий dev-адрес.
       '/api': {
-        target: 'http://192.168.1.124:8000', // Ваш Go-сервер
+        target: process.env.API_PROXY_TARGET || 'http://192.168.1.124:8000',
         changeOrigin: true,
       },
     },

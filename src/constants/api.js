@@ -32,6 +32,10 @@ export const API = {
     clear: `${API_PREFIX}/cart/items`,
     byProductId: (id) => `${API_PREFIX}/cart/items/${encodeURIComponent(String(id))}`,
   },
+  // Покупка (спека docs/README.md, «Покупка»): оплата эмулируется,
+  // сервер в одной транзакции открывает доступ, создаёт paid-заказы
+  // и очищает корзину.
+  purchase: `${API_PREFIX}/purchase`,
 }
 
 export const CAPTCHA_PURPOSE = 'register'

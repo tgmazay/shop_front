@@ -1,5 +1,5 @@
 // Единственный выход приложения к API для авторизованных запросов.
-// Заботится о вызывающем (docs/backend_readme.md, «Чек-лист фронтенда»):
+// Заботится о вызывающем (docs/README.md, «Чек-лист фронтенда»):
 //   1. прикладывает access-токен (живёт в памяти auth-стора) как заголовок;
 //   2. credentials: 'include' — HttpOnly refresh-cookie летит с запросом;
 //   3. на 401 — один single-flight refresh (auth.refreshOnUnauthorized;
