@@ -1,12 +1,135 @@
 <script setup>
-import { useRouter } from 'vue-router'
+import { ref, onUnmounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useCart } from '@/stores/cart'
 import { useLibrary } from '@/stores/library'
+import { useAuthStore } from '@/stores/auth'
 import { formatPrice } from '@/stores/format'
+import { API } from '@/constants/api'
+import { apiFetch } from '@/lib/http'
 
+const route = useRoute()
 const router = useRouter()
-const { items, total, count, isEmpty, remove, clear } = useCart()
+const { items, total, count, isEmpty, has, clear, setItems } = useCart()
 const { addMany } = useLibrary()
+const auth = useAuthStore()
+
+function loginRedirect() {
+  router.push({ path: '/login', query: { redirect: route.fullPath } })
+}
+
+// Загружает серверную корзину в кэш (setItems → persist → storage-событие
+// обновляет соседние вкладки). false при ошибке сети/401 — вызывающий в
+// этом случае добирает состояние командой до сервера. 401 разбирает
+// apiFetch: single-flight refresh + один повтор, мертва сессия — уже
+// уведён на /login.
+async function fetchCart() {
+  if (!auth.isAuthenticated) return false
+  try {
+    const res = await apiFetch(API.cart.current)
+    if (!res.ok) return false
+    setItems((await res.json()).items)
+    return true
+  } catch {
+    /* нет сети — остаёмся на локальном кэше */
+    return false
+  }
+}
+
+// DELETE /api/cart/items: полная очистка одним запросом (clearCart).
+// Синхронизация серверной корзины заранее не нужна: сервер чистит свою
+// корзину целиком и возвращает пустую — исчезнут и строки, о которых
+// локальный кэш не знает (добавлены из другой вкладки/устройства).
+const clearing = ref(false)
+
+async function apiClearCart() {
+  if (clearing.value) return
+  if (!auth.isAuthenticated) {
+    loginRedirect()
+    return
+  }
+  clearing.value = true
+  try {
+    const res = await apiFetch(API.cart.clear, {
+      method: 'DELETE',
+    })
+    if (res.status === 401) {
+      // Сессия мертва — apiFetch уже уводит на /login (тост не нужен);
+      // иначе сеть: удаление не подтверждено, локальный кэш не трогаем
+      if (auth.isAuthenticated) showToast('Не удалось очистить корзину', 'info')
+      return
+    }
+    if (!res.ok) {
+      showToast('Не удалось очистить корзину', 'info')
+      return
+    }
+    setItems((await res.json()).items)
+    showToast('Корзина очищена')
+  } catch {
+    showToast('Не удалось очистить корзину', 'info')
+  } finally {
+    clearing.value = false
+  }
+}
+
+// DELETE /api/cart/items/{productID}: поштучное удаление.
+// Сначала подтягиваем серверную корзину и шлём DELETE только если товар
+// после синхронизации в ней ещё есть; сервер возвращает актуальную корзину,
+// записываем её в кэш — storage-событие обновляет соседние вкладки.
+const removingId = ref(null)
+
+async function apiRemoveFromCart(productId) {
+  if (removingId.value || productId === null || productId === undefined) return
+  if (!auth.isAuthenticated) {
+    loginRedirect()
+    return
+  }
+  removingId.value = productId
+  try {
+    // 1) Синхронизация: товар мог уже исчезнуть с сервера (убрали из
+    // соседней вкладки) — тогда DELETE дублирует состояние и не нужен.
+    if ((await fetchCart()) && !has(productId)) return
+    // 2) DELETE /api/cart/items/{productID}
+    const res = await apiFetch(API.cart.byProductId(productId), {
+      method: 'DELETE',
+    })
+    if (res.status === 401) {
+      // Сессия мертва — apiFetch уже уводит на /login (тост не нужен);
+      // иначе сеть: удаление не подтверждено, товар остаётся в кэше
+      if (auth.isAuthenticated) showToast('Не удалось удалить товар из корзины', 'info')
+      return
+    }
+    if (res.status === 404) {
+      // CART_ITEM_NOT_FOUND: на сервере такого уже нет (например, убрали
+      // из другой вкладки) — десинхронизация, пересинхронизируем кэш
+      fetchCart()
+      return
+    }
+    if (!res.ok) {
+      showToast('Не удалось удалить товар из корзины', 'info')
+      return
+    }
+    const removed = items.find((i) => i.product_id === productId)
+    setItems((await res.json()).items)
+    showToast(`«${removed?.title ?? 'Товар'}» удалён из корзины`)
+  } catch {
+    showToast('Не удалось удалить товар из корзины', 'info')
+  } finally {
+    removingId.value = null
+  }
+}
+
+// --- Тост-уведомление ---
+const toast = ref(null)
+let toastTimer = null
+function showToast(message, tone = 'success') {
+  toast.value = { message, tone }
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    toast.value = null
+  }, 2600)
+}
+onUnmounted(() => clearTimeout(toastTimer))
 
 function handleCheckout() {
   // В реальном приложении здесь будет POST /api/purchase (см. docs/openapi.yaml).
@@ -115,8 +238,9 @@ function handleCheckout() {
 
             <!-- Удалить -->
             <button
-              @click="remove(item.product_id)"
-              class="shrink-0 w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:bg-red-50 hover:text-red-500 transition-colors"
+              @click="apiRemoveFromCart(item.product_id)"
+              :disabled="removingId === item.product_id"
+              class="shrink-0 w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:bg-red-50 hover:text-red-500 transition-colors disabled:opacity-60"
               :aria-label="`Удалить ${item.title} из корзины`"
             >
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -141,10 +265,11 @@ function handleCheckout() {
           </div>
           <div class="flex gap-3">
             <button
-              @click="clear"
-              class="px-5 py-3 border-2 border-slate-300 text-slate-500 font-bold rounded-lg hover:border-red-400 hover:text-red-500 transition-all duration-300"
+              @click="apiClearCart"
+              :disabled="clearing"
+              class="px-5 py-3 border-2 border-slate-300 text-slate-500 font-bold rounded-lg hover:border-red-400 hover:text-red-500 transition-all duration-300 disabled:opacity-60"
             >
-              Очистить
+              {{ clearing ? 'Очистка…' : 'Очистить' }}
             </button>
             <button
               @click="handleCheckout"
@@ -156,5 +281,40 @@ function handleCheckout() {
         </div>
       </div>
     </template>
+
+    <!-- Тост -->
+    <div
+      v-if="toast"
+      role="status"
+      aria-live="polite"
+      class="fixed bottom-6 right-4 md:right-6 z-50 flex items-center gap-3 max-w-xs md:max-w-sm px-4 py-3 rounded-xl shadow-xl border bg-white text-slate-700 text-sm font-bold"
+      :class="toast.tone === 'success' ? 'border-amber-300' : 'border-indigo-100'"
+    >
+      <span
+        class="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
+        :class="
+          toast.tone === 'success' ? 'bg-amber-100 text-amber-600' : 'bg-slate-100 text-slate-500'
+        "
+      >
+        <svg
+          v-if="toast.tone === 'success'"
+          class="w-5 h-5"
+          fill="none"
+          stroke="currentColor"
+          viewBox="0 0 24 24"
+        >
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"></path>
+        </svg>
+        <svg v-else class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+          ></path>
+        </svg>
+      </span>
+      <span>{{ toast.message }}</span>
+    </div>
   </div>
 </template>

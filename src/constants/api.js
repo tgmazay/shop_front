@@ -24,6 +24,14 @@ export const API = {
     list: `${API_PREFIX}/products`,
     byId: (id) => `${API_PREFIX}/products/${encodeURIComponent(String(id))}`,
   },
+  // Корзина (спека docs/openapi.yaml, «Корзина»): серверная, нужен Bearer-токен.
+  cart: {
+    current: `${API_PREFIX}/cart`,
+    // DELETE items — полная очистка (clearCart): сервер чистит корзину целиком
+    // и возвращает пустую, не важно, какие строки видит клиент.
+    clear: `${API_PREFIX}/cart/items`,
+    byProductId: (id) => `${API_PREFIX}/cart/items/${encodeURIComponent(String(id))}`,
+  },
 }
 
 export const CAPTCHA_PURPOSE = 'register'

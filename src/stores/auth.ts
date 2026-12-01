@@ -40,6 +40,14 @@ function extractErrorMessage(data: any, fallback: string): string {
   return data.message || data.error?.message || data.error || fallback
 }
 
+// Исходы refresh по правилам бэкенда
+// (docs/backend_readme.md, «Сессии и refresh-токены» и «Чек-лист фронтенда»)
+type RefreshResult = 'ok' | 'unauthorized' | 'unavailable'
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<Profile | null>(null)
   // Access-токен живёт только в памяти: после F5 сессия восстанавливается
@@ -116,6 +124,69 @@ export const useAuthStore = defineStore('auth', () => {
   function clearSession() {
     setToken(null)
     setUser(null)
+  }
+
+  // ============================================================
+  //  Refresh (docs/backend_readme.md, «Сессии и refresh-токены»
+  //  + «Чек-лист фронтенда»)
+  //
+  //  POST /api/auth/refresh читает токен только из HttpOnly-cookie,
+  //  в теле ничего не нужно. Исходы:
+  //  - 200 — новый access-токен, продолжаем работу;
+  //  - 409 TOKEN_ALREADY_ROTATED — гонка вкладок: cookie уже обновил
+  //    выигравший запрос, повторяем 1–3 раза с задержкой; это НЕ
+  //    ошибка авторизации, разлогинивать нельзя;
+  //  - 401 — сессия мертва (logout, смена пароля, reuse detection):
+  //    чистим состояние, полный разлогин.
+  //
+  //  Single-flight: все одновременные 401 ждут один и тот же
+  //  refresh, иначе получится гонка и лишние 409.
+  // ============================================================
+  async function postRefresh(): Promise<RefreshResult> {
+    // 1 исходная попытка + до 3 повторов на 409 с задержкой 100–500 мс
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (attempt > 0) await sleep(100 + Math.floor(Math.random() * 400))
+      try {
+        const response = await fetch(API.auth.refresh, {
+          method: 'POST',
+          credentials: 'include', // HttpOnly refresh-cookie
+          signal: AbortSignal.timeout(5000),
+        })
+
+        if (response.status === 409) continue // TOKEN_ALREADY_ROTATED
+        if (response.status === 401) {
+          clearSession()
+          return 'unauthorized'
+        }
+        if (!response.ok) return 'unavailable'
+
+        const data = await readJson(response)
+        applySession(data)
+        ensureLocalOwner()
+        return 'ok'
+      } catch (err) {
+        // Сеть: состояние сессии неизвестно — пользователя не разлогиниваем
+        console.warn('Не удалось обновить сессию:', err)
+        return 'unavailable'
+      }
+    }
+    // Всё ещё 409: сессия жива, исходный запрос повторят с её токеном
+    return 'unavailable'
+  }
+
+  let refreshInFlight: Promise<RefreshResult> | null = null
+
+  // Стандартная реакция на 401 от API: один single-flight refresh.
+  // 'ok' — запрос повторить с новым токеном;
+  // 'unauthorized' — состояние очищено, идти на логин;
+  // 'unavailable' — заключения нет, остаться на локальном состоянии.
+  function refreshOnUnauthorized(): Promise<RefreshResult> {
+    if (!refreshInFlight) {
+      refreshInFlight = postRefresh().finally(() => {
+        refreshInFlight = null
+      })
+    }
+    return refreshInFlight
   }
 
   async function loginWithPassword({
@@ -267,19 +338,10 @@ export const useAuthStore = defineStore('auth', () => {
         return
       }
 
-      // Токена нет — пробуем обновить сессию по HttpOnly cookie
-      const response = await fetch(API.auth.refresh, {
-        method: 'POST',
-        credentials: 'include',
-        signal: AbortSignal.timeout(5000),
-      })
-
-      const contentType = response.headers.get('content-type') || ''
-
-      if (response.ok && contentType.includes('application/json')) {
-        applySession(await response.json())
-        ensureLocalOwner()
-      }
+      // Токена нет — восстанавливаем сессию по HttpOnly-cookie.
+      // Те же правила, что и реакция на 401: гонка 409 — повторы,
+      // 401 — чистка состояния (postRefresh делает это сам).
+      await postRefresh()
     } catch (err) {
       // Бэкенд недоступен — не блокируем приложение
       console.warn('Не удалось восстановить сессию:', err)
@@ -331,10 +393,12 @@ export const useAuthStore = defineStore('auth', () => {
     isInitialized,
     isBusy,
     userId,
+    authHeaders,
     setToken,
     setUser,
     applySession,
     clearSession,
+    refreshOnUnauthorized,
     loginWithPassword,
     registerWithPassword,
     linkYandexCode,

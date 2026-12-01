@@ -33,6 +33,18 @@ function persist() {
   }
 }
 
+// Две открытые вкладки одной учётки: запись в localStorage в одной вкладке
+// приходит в соседние как событие storage — подхватываем свежий список.
+// Событие не приходит в вкладку, которая сама писала: её стор и так актуален.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (!state.ownerId) return
+    // e.key === null — хранилище очищено целиком, считаем корзину пустой
+    if (e.key !== null && e.key !== storageKey(state.ownerId)) return
+    state.items.splice(0, state.items.length, ...readItems(state.ownerId))
+  })
+}
+
 export function useCart() {
   const total = computed(() => state.items.reduce((sum, item) => sum + Number(item.price ?? 0), 0))
   const count = computed(() => state.items.length)
@@ -92,6 +104,14 @@ export function useCart() {
     return state.items.some((i) => i.product_id === productId)
   }
 
+  // Полная замена содержимого: синхронизация с серверной корзиной
+  // (ответы GET /api/cart и PUT /api/cart/items/{productID}).
+  function setItems(items) {
+    const list = Array.isArray(items) ? items : []
+    state.items.splice(0, state.items.length, ...list.map((i) => ({ ...i })))
+    persist()
+  }
+
   return {
     items: state.items,
     total,
@@ -102,6 +122,7 @@ export function useCart() {
     remove,
     clear,
     has,
+    setItems,
     loadForUser,
     reset,
   }

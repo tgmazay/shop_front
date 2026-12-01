@@ -14,11 +14,14 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useCart } from '@/stores/cart'
+import { useAuthStore } from '@/stores/auth'
 import { API } from '@/constants/api'
+import { apiFetch } from '@/lib/http'
 
 const route = useRoute()
 const router = useRouter()
-const { add, has } = useCart()
+const { items, has, setItems } = useCart()
+const auth = useAuthStore()
 
 const pageRef = ref(null)
 const detailsRef = ref(null)
@@ -33,13 +36,15 @@ const isCourse = computed(() => product.value?.product_type === 'course')
 const isLesson = computed(() => !isCourse.value)
 
 // --- Превью урока (product_type=lesson) ---
-const videoUrl = computed(() => (isLesson.value ? product.value?.lesson?.title_video_url || '' : ''))
+const videoUrl = computed(() =>
+  isLesson.value ? product.value?.lesson?.title_video_url || '' : '',
+)
 const posterUrl = computed(
   () => product.value?.lesson?.title_image_url || product.value?.cover_image_url || '',
 )
 
 // --- Курс (product_type=course, полный ответ «товар по ID») ---
-const course = computed(() => (isCourse.value ? product.value?.course ?? null : null))
+const course = computed(() => (isCourse.value ? (product.value?.course ?? null) : null))
 const courseModules = computed(() => course.value?.modules ?? [])
 const courseStartsAt = computed(
   () => course.value?.starts_at || product.value?.course_starts_at || '',
@@ -155,10 +160,14 @@ const purchaseIncludes = computed(() => {
     if (course.value?.curriculum?.title) parts.push(`Программа: ${course.value.curriculum.title}`)
     if (courseStartsAtLabel.value) parts.push(`Старт потока: ${courseStartsAtLabel.value}`)
     if (product.value.module_count) {
-      parts.push(`${product.value.module_count} ${plural(product.value.module_count, ['модуль', 'модуля', 'модулей'])}`)
+      parts.push(
+        `${product.value.module_count} ${plural(product.value.module_count, ['модуль', 'модуля', 'модулей'])}`,
+      )
     }
     if (product.value.lesson_count) {
-      parts.push(`${product.value.lesson_count} ${plural(product.value.lesson_count, ['урок', 'урока', 'уроков'])}`)
+      parts.push(
+        `${product.value.lesson_count} ${plural(product.value.lesson_count, ['урок', 'урока', 'уроков'])}`,
+      )
     }
     parts.push('Уроки открываются по drip-расписанию')
     parts.push('Просмотр на любом устройстве')
@@ -222,45 +231,154 @@ async function fetchRelated() {
   }
 }
 
-// --- Корзина (ключ — product_id) ---
+// --- Корзина: серверное хранилище (docs/openapi.yaml, «Корзина») ---
+// Локальный стор — кэш серверной корзины: состояние всегда приводится
+// в соответствие с Cart, который присылает сервер. Ключ — product_id.
 const inCart = computed(() => (product.value ? has(product.value.product_id) : false))
+const adding = ref(false)
 
-function buildCartItem() {
-  const p = product.value
-  if (!p) return null
+// Все запросы корзины идут через apiFetch (src/lib/http.js): токен из
+// auth-стора, credentials: 'include' и стандартная реакция на 401
+// (single-flight refresh + один повтор + редирект на /login, если сессия мертва).
+
+// Схема CartItem не несёт description и title_video_url — подтягиваем их
+// по product_id через GET /api/products/{id}, чтобы превью в корзине не терялось.
+const enrichedIds = new Set()
+
+function needsEnrichment(item) {
+  return !enrichedIds.has(item.product_id) && (!item.description || !item.title_video_url)
+}
+
+function applyProductFields(item, p) {
   return {
-    product_id: p.product_id,
-    product_type: p.product_type,
-    title: p.title,
-    description: p.description ?? '',
-    price: Number(p.price) || 0,
-    cover_image_url: p.cover_image_url ?? p.lesson?.title_image_url ?? '',
-    lesson_id: p.lesson?.lesson_id ?? null,
-    title_video_url: p.lesson?.title_video_url ?? '',
-    course_starts_at: p.course?.starts_at ?? p.course_starts_at ?? null,
+    ...item,
+    description: p.description ?? item.description ?? '',
+    title_video_url: p.lesson?.title_video_url ?? item.title_video_url ?? '',
+    cover_image_url: p.cover_image_url ?? item.cover_image_url ?? '',
+  }
+}
+
+async function enrichItem(item) {
+  if (!needsEnrichment(item)) return
+  // Товар текущей страницы уже загружен — дополнительный запрос не нужен
+  if (product.value && String(product.value.product_id) === String(item.product_id)) {
+    const idx = items.findIndex((i) => i.product_id === item.product_id)
+    if (idx !== -1) items[idx] = applyProductFields(items[idx], product.value)
+    enrichedIds.add(item.product_id)
+    return
+  }
+  try {
+    const res = await fetch(API.products.byId(item.product_id))
+    if (!res.ok) return
+    const p = await res.json()
+    const idx = items.findIndex((i) => i.product_id === item.product_id)
+    if (idx === -1) return // товар за время запроса убрали из корзины
+    items[idx] = applyProductFields(items[idx], p)
+    enrichedIds.add(item.product_id)
+  } catch {
+    /* некритично: превью корзины покажет обложку */
+  }
+}
+
+// Приводим кэш к серверной корзине, затем дозаполняем недостающие поля.
+async function syncCartFromServer(cart) {
+  if (!cart || !Array.isArray(cart.items)) return
+  // Товар ушёл из корзины — при повторном добавлении поля подтянем заново
+  const serverIds = new Set(cart.items.map((i) => i.product_id))
+  for (const id of enrichedIds) {
+    if (!serverIds.has(id)) enrichedIds.delete(id)
+  }
+  const localById = new Map(items.map((i) => [i.product_id, i]))
+  setItems(
+    cart.items.map((item) => ({
+      ...localById.get(item.product_id),
+      ...item,
+    })),
+  )
+  await Promise.all(items.map(enrichItem))
+  setItems([...items]) // персистим обогащённый кэш
+}
+
+// Загружает серверную корзину и запускает приведение локального кэша
+// к ней (syncCartFromServer, обогащение — фоном). Возвращает распарсенный
+// Cart — вызывающий проверяет именно его, а не стор: кэш к моменту ответа
+// ещё не обязан догнать запрос (setItems внутри syncCartFromServer догоняет
+// его синхронно, но это неявное требование, ломающееся при любом await).
+// null — нет сессии или ошибка: вызывающий добирает состояние командой.
+async function fetchCart() {
+  if (!auth.isAuthenticated) return null
+  try {
+    // 401 разбирает apiFetch: refresh + один повтор; мертва сессия —
+    // уже уведён на /login
+    const res = await apiFetch(API.cart.current)
+    if (!res.ok) return null
+    const cart = await res.json()
+    syncCartFromServer(cart)
+    return cart
+  } catch {
+    /* нет сети — остаёмся на локальном кэше */
+    return null
+  }
+}
+
+// PUT /api/cart/items/{productID}: идемпотентен, строку собирает сервер
+async function apiAddToCart(item) {
+  const id = item?.product_id
+  if (id === null || id === undefined || adding.value) return
+  if (!auth.isAuthenticated) {
+    router.push({ path: '/login', query: { redirect: route.fullPath } })
+    return
+  }
+  adding.value = true
+  try {
+    // Сначала синхронизация: товар мог уже попасть в серверную корзину
+    // (добавлен из соседней вкладки) — тогда PUT дублирует состояние и не нужен.
+    // Проверяем серверный Cart напрямую, а не кэш стора: не зависит от
+    // того, синхронно ли кэш обновился к моменту возврата fetchCart.
+    const serverCart = await fetchCart()
+    if (serverCart?.items?.some((i) => String(i.product_id) === String(id))) {
+      showToast('Этот товар уже в корзине', 'info')
+      return
+    }
+    if (!auth.isAuthenticated) {
+      // Сессия умерла во время синхронизации (refresh вернул 401) —
+      // идти на сервер бессмысленно
+      router.push({ path: '/login', query: { redirect: route.fullPath } })
+      return
+    }
+    const res = await apiFetch(API.cart.byProductId(id), {
+      method: 'PUT',
+    })
+    if (res.status === 401) {
+      // Refresh не выдал токен: либо сессия мертва (apiFetch уже уводит
+      // на /login — тост не нужен), либо сеть (остаёмся на локальном кэше)
+      if (auth.isAuthenticated) showToast('Не удалось добавить товар в корзину', 'info')
+      return
+    }
+    if (res.status === 409) {
+      // ALREADY_OWNED: урок уже куплен или пользователь уже в потоке
+      showToast('Доступ к этому товару уже есть', 'info')
+      return
+    }
+    if (!res.ok) {
+      showToast('Не удалось добавить товар в корзину', 'info')
+      return
+    }
+    syncCartFromServer(await res.json())
+    showToast(`«${item.title}» добавлен в корзину`)
+  } catch {
+    showToast('Не удалось добавить товар в корзину', 'info')
+  } finally {
+    adding.value = false
   }
 }
 
 function addToCart() {
-  const item = buildCartItem()
-  if (!item) return
-  const result = add(item)
-  if (result?.reason === 'unauthorized') {
-    router.push({ path: '/login', query: { redirect: route.fullPath } })
-    return
-  }
-  if (result?.ok) showToast(`«${item.title}» добавлен в корзину`)
-  else showToast('Этот товар уже в корзине', 'info')
+  if (product.value) apiAddToCart(product.value)
 }
 
 function relatedCard(item) {
-  const result = add({ ...item })
-  if (result?.reason === 'unauthorized') {
-    router.push({ path: '/login', query: { redirect: route.fullPath } })
-    return
-  }
-  if (result?.ok) showToast(`«${item.title}» добавлен в корзину`)
-  else showToast('Этот урок уже в корзине', 'info')
+  apiAddToCart(item)
 }
 
 // --- Тост-уведомление ---
@@ -339,11 +457,7 @@ const progress = computed(() =>
 const isEnded = computed(() => duration.value > 0 && currentTime.value >= duration.value - 0.3)
 const speedLabel = computed(() => `${String(speeds[speedIndex.value]).replace('.', ',')}×`)
 const durationLabel = computed(() =>
-  duration.value
-    ? `${Math.round(duration.value / 60)} мин`
-    : isLesson.value
-      ? 'Видеоурок'
-      : 'Курс',
+  duration.value ? `${Math.round(duration.value / 60)} мин` : isLesson.value ? 'Видеоурок' : 'Курс',
 )
 const seekStyle = computed(() => ({
   background: `linear-gradient(to right, #f59e0b 0%, #f59e0b ${progress.value}%, rgba(255,255,255,0.18) ${progress.value}%, rgba(255,255,255,0.18) 100%)`,
@@ -602,6 +716,7 @@ onMounted(() => {
   prevTitle = document.title
   fetchProduct()
   fetchRelated()
+  fetchCart()
   document.addEventListener('fullscreenchange', onFullscreenChange)
 })
 onUnmounted(() => {
@@ -709,7 +824,13 @@ onUnmounted(() => {
               @click="shareProduct"
               class="hidden sm:flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 text-xs font-bold text-slate-600 hover:border-amber-500 hover:text-amber-600 transition-colors shrink-0"
             >
-              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <svg
+                class="w-4 h-4"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                viewBox="0 0 24 24"
+              >
                 <path
                   stroke-linecap="round"
                   stroke-linejoin="round"
@@ -795,7 +916,11 @@ onUnmounted(() => {
               <span
                 class="w-16 h-16 md:w-20 md:h-20 rounded-full bg-amber-500/90 backdrop-blur flex items-center justify-center shadow-2xl group-hover/player:scale-105 transition-transform duration-300"
               >
-                <svg class="w-7 h-7 md:w-8 md:h-8 text-white ml-1" fill="currentColor" viewBox="0 0 24 24">
+                <svg
+                  class="w-7 h-7 md:w-8 md:h-8 text-white ml-1"
+                  fill="currentColor"
+                  viewBox="0 0 24 24"
+                >
                   <path d="M8 5v14l11-7z" />
                 </svg>
               </span>
@@ -846,7 +971,7 @@ onUnmounted(() => {
             <!-- Нижняя панель управления -->
             <div
               :class="[
-                'absolute inset-x-0 bottom-0 px-3 md:px-4 pb-2.5 md:pb-3 pt-10 bg-gradient-to-t from-slate-950/85 to-transparent transition-opacity duration-300 z-10',
+                'absolute inset-x-0 bottom-0 px-3 md:px-4 pb-2.5 md:pb-3 pt-10 bg-linear-to-t from-slate-950/85 to-transparent transition-opacity duration-300 z-10',
                 uiActive || !playing ? 'opacity-100' : 'opacity-0 pointer-events-none',
               ]"
               @click.stop
@@ -870,7 +995,12 @@ onUnmounted(() => {
                   class="text-white hover:text-amber-400 transition-colors"
                   :aria-label="playing ? 'Пауза' : 'Смотреть'"
                 >
-                  <svg v-if="playing" class="w-5 h-5 md:w-6 md:h-6" fill="currentColor" viewBox="0 0 24 24">
+                  <svg
+                    v-if="playing"
+                    class="w-5 h-5 md:w-6 md:h-6"
+                    fill="currentColor"
+                    viewBox="0 0 24 24"
+                  >
                     <path d="M6 4h4v16H6zM14 4h4v16h-4z" />
                   </svg>
                   <svg v-else class="w-5 h-5 md:w-6 md:h-6" fill="currentColor" viewBox="0 0 24 24">
@@ -878,7 +1008,7 @@ onUnmounted(() => {
                   </svg>
                 </button>
 
-                <span class="text-white/80 text-xs tabular-nums min-w-[76px]">
+                <span class="text-white/80 text-xs tabular-nums min-w-19">
                   {{ formatTime(currentTime) }} / {{ formatTime(duration) }}
                 </span>
 
@@ -906,7 +1036,14 @@ onUnmounted(() => {
                       />
                       <path stroke-linecap="round" d="M16 9l5 6m0-6l-5 6" />
                     </svg>
-                    <svg v-else class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <svg
+                      v-else
+                      class="w-5 h-5"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                    >
                       <path
                         stroke-linecap="round"
                         stroke-linejoin="round"
@@ -956,7 +1093,14 @@ onUnmounted(() => {
                       d="M9 9L4 4m0 0v5m0-5h5m7 11l5 5m0 0v-5m0 5h-5"
                     />
                   </svg>
-                  <svg v-else class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <svg
+                    v-else
+                    class="w-5 h-5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    viewBox="0 0 24 24"
+                  >
                     <path
                       stroke-linecap="round"
                       stroke-linejoin="round"
@@ -1132,8 +1276,8 @@ onUnmounted(() => {
                 </p>
               </template>
               <p v-else class="text-[15px] md:text-base text-slate-600 leading-relaxed">
-                Подробное описание скоро появится. А пока посмотрите превью — оно показывает
-                уровень съёмки и подачи материала.
+                Подробное описание скоро появится. А пока посмотрите превью — оно показывает уровень
+                съёмки и подачи материала.
               </p>
 
               <div class="border-t-2 border-dashed border-indigo-100 my-6"></div>
@@ -1170,7 +1314,11 @@ onUnmounted(() => {
                 {{ course.curriculum.description }}
               </p>
               <ol class="space-y-4">
-                <li v-for="m in courseModules" :key="m.module_id" class="border border-indigo-100 rounded-xl p-4 md:p-5">
+                <li
+                  v-for="m in courseModules"
+                  :key="m.module_id"
+                  class="border border-indigo-100 rounded-xl p-4 md:p-5"
+                >
                   <div class="flex flex-wrap items-baseline gap-2 mb-3">
                     <span class="text-amber-600 text-xs font-black uppercase tracking-widest">
                       Модуль {{ m.sort_order }}
@@ -1290,7 +1438,11 @@ onUnmounted(() => {
                   <span class="text-4xl font-black text-slate-600">{{ priceLabel }}</span>
                 </div>
                 <p class="text-xs text-slate-500 mt-1">
-                  {{ isCourse ? 'Один платёж — доступ на весь поток' : 'Один платёж — доступ к уроку навсегда' }}
+                  {{
+                    isCourse
+                      ? 'Один платёж — доступ на весь поток'
+                      : 'Один платёж — доступ к уроку навсегда'
+                  }}
                 </p>
 
                 <div class="border-t-2 border-dashed border-indigo-100 my-5"></div>
@@ -1318,34 +1470,15 @@ onUnmounted(() => {
                   </li>
                 </ul>
 
-                <!-- ГЛАВНАЯ КНОПКА: В КОРЗИНУ -->
+                <!-- КНОПКА «В КОРЗИНУ» / ПЛАШКА «УЖЕ В КОРЗИНЕ» -->
                 <button
+                  v-if="!inCart"
                   type="button"
                   @click="addToCart"
-                  :disabled="inCart"
-                  class="w-full py-4 px-6 rounded-lg font-bold uppercase tracking-wide text-sm flex items-center justify-center gap-2.5 transition-all duration-300"
-                  :class="
-                    inCart
-                      ? 'bg-emerald-600 text-white cursor-default'
-                      : 'bg-slate-600 text-white hover:bg-amber-600 shadow-lg hover:-translate-y-0.5'
-                  "
+                  :disabled="adding"
+                  class="w-full py-4 px-6 rounded-lg font-bold uppercase tracking-wide text-sm flex items-center justify-center gap-2.5 transition-all duration-300 bg-slate-600 text-white hover:bg-amber-600 shadow-lg hover:-translate-y-0.5"
                 >
                   <svg
-                    v-if="inCart"
-                    class="w-5 h-5"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      stroke-width="2.5"
-                      d="M5 13l4 4L19 7"
-                    ></path>
-                  </svg>
-                  <svg
-                    v-else
                     class="w-5 h-5"
                     fill="none"
                     stroke="currentColor"
@@ -1360,8 +1493,24 @@ onUnmounted(() => {
                       d="M1 1h4l2.68 13.39a2 2 0 002 1.61h9.72a2 2 0 002-1.61L23 6H6"
                     ></path>
                   </svg>
-                  {{ inCart ? 'Уже в корзине' : 'В корзину' }}
+                  В корзину
                 </button>
+                <!-- Ненажимаемая плашка: товар уже в корзине -->
+                <div
+                  v-else
+                  class="w-full py-4 px-6 rounded-lg font-bold uppercase tracking-wide text-sm flex items-center justify-center gap-2.5 bg-green-600 text-white select-none"
+                >
+                  <svg
+                    class="w-5 h-5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.5"
+                    viewBox="0 0 24 24"
+                  >
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
+                  </svg>
+                  Уже в корзине
+                </div>
 
                 <button
                   v-if="inCart"
@@ -1507,10 +1656,7 @@ onUnmounted(() => {
                   preload="metadata"
                   class="w-full h-full object-cover opacity-85 group-hover:opacity-100 transition-opacity duration-500"
                 ></video>
-                <div
-                  v-else-if="r.cover_image_url"
-                  class="absolute inset-0"
-                >
+                <div v-else-if="r.cover_image_url" class="absolute inset-0">
                   <img
                     :src="r.cover_image_url"
                     alt=""
@@ -1550,7 +1696,7 @@ onUnmounted(() => {
                   <button
                     type="button"
                     @click.stop="relatedCard(r)"
-                    :disabled="has(r.product_id)"
+                    :disabled="has(r.product_id) || adding"
                     class="px-2.5 py-2 text-[9px] md:text-[10px] font-bold uppercase tracking-widest rounded-lg transition-all duration-300 disabled:cursor-default"
                     :class="
                       has(r.product_id)
@@ -1580,23 +1726,26 @@ onUnmounted(() => {
       >
         <div class="shrink-0">
           <div class="text-lg font-black text-slate-600 leading-none">{{ priceLabel }}</div>
-          <span class="text-[9px] text-slate-400 uppercase tracking-widest font-bold"
-            >{{ isCourse ? 'доступ на весь поток' : 'доступ навсегда' }}</span
-          >
+          <span class="text-[9px] text-slate-400 uppercase tracking-widest font-bold">{{
+            isCourse ? 'доступ на весь поток' : 'доступ навсегда'
+          }}</span>
         </div>
         <button
+          v-if="!inCart"
           type="button"
           @click="addToCart"
-          :disabled="inCart"
-          class="grow py-3 rounded-lg font-bold uppercase text-xs tracking-widest transition-all duration-300"
-          :class="
-            inCart
-              ? 'bg-emerald-600 text-white cursor-default'
-              : 'bg-slate-600 text-white hover:bg-amber-600 shadow-lg'
-          "
+          :disabled="adding"
+          class="grow py-3 rounded-lg font-bold uppercase text-xs tracking-widest transition-all duration-300 bg-slate-600 text-white hover:bg-amber-600 shadow-lg"
         >
-          {{ inCart ? 'В корзине ✓' : 'В корзину' }}
+          В корзину
         </button>
+        <!-- Ненажимаемая плашка: товар уже в корзине -->
+        <div
+          v-else
+          class="grow py-3 rounded-lg font-bold uppercase text-xs tracking-widest text-center bg-green-600 text-white select-none"
+        >
+          Уже в корзине
+        </div>
         <button
           v-if="inCart"
           @click="goToCart"
