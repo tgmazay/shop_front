@@ -25,10 +25,6 @@ const routes = [
   { path: '/lessoninfo/:id', redirect: (to) => `/products/${to.params.id}` },
   { path: '/lessons', redirect: '/products' },
   {
-    path: '/auth/yandex/verification',
-    component: () => import('@/pages/YandexVerificationPage.vue'),
-  },
-  {
     path: '/docs/:slug',
     name: 'legal-document',
     component: () => import('@/pages/LegalDocumentPage.vue'),
@@ -42,6 +38,10 @@ const routes = [
       { path: 'profile', component: () => import('@/views/ProfilePage.vue') },
       { path: 'library', component: () => import('@/views/LibraryPage.vue') },
       { path: 'cart', component: () => import('@/views/CartPage.vue') },
+      {
+        path: 'purchase-success',
+        component: () => import('@/views/PurchaseSuccessPage.vue'),
+      },
     ],
   },
   // Старые ссылки на отдельный layout ведём в профиль

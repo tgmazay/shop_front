@@ -51,6 +51,8 @@ tags:
     description: Корзина пользователя
   - name: Покупка
     description: Эмуляция оплаты корзины
+  - name: История покупок
+    description: Покупки текущего пользователя с состоянием доступа
   - name: Видео
     description: HLS-манифест и AES-ключ (заглушки)
   - name: Админ
@@ -626,9 +628,13 @@ paths:
         `has_access` — можно смотреть прямо сейчас. Источники:
         `direct` — урок куплен как товар (строка в `user_lessons`),
         `via_course` — урок открыт по drip-расписанию вступлённого
-        потока (`starts_at + unlock_days`). `unlocks_at` — момент
-        открытия (или открытия в будущем) через курс; `course` — курс,
-        через который урок открыт/откроется.
+        потока (`starts_at + unlock_days`). Учитываются только
+        неистёкшие источники (снапшот `expires_at` при покупке,
+        `NULL` — навсегда). `unlocks_at` — момент открытия (или
+        открытия в будущем) через курс; `course` — курс, через
+        который урок открыт/откроется; `expires_at` — самое раннее
+        истечение среди активных источников, отсутствует, если
+        доступа нет или он бессрочный.
       security:
         - BearerAuth: []
       parameters:
@@ -661,7 +667,9 @@ paths:
       tags: [Доступ к урокам]
       operationId: getMyLessons
       summary: Уроки, доступные пользователю сейчас
-      description: Прямые (купленные) и уже открытые через курсы (drip).
+      description: >-
+        Прямые (купленные) и уже открытые через курсы (drip). Уроки с
+        ограниченным сроком — со своим `expires_at`.
       security:
         - BearerAuth: []
       parameters:
@@ -674,6 +682,31 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/MyLessonPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /api/my/orders:
+    get:
+      tags: [История покупок]
+      operationId: getMyOrders
+      summary: История покупок пользователя
+      description: |
+        Paid-заказы с товаром, новой сверху. `access.active` — доступ действует
+        прямо сейчас; `access.expires_at` отсутствует — навсегда. Каждое
+        продление — отдельный заказ.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Страница заказов
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MyOrderPage"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "500":
@@ -722,9 +755,10 @@ paths:
       summary: Добавить товар в корзину
       description: |
         Идемпотентно: повторное добавление не дублирует строку.
-        Товар, к которому у пользователя уже есть доступ (урок куплен
-        или он уже вступлён в поток той же программы), в корзину не
-        добавляется — 409.
+        Товар, к которому у пользователя уже есть активный доступ (урок
+        куплен или он уже вступлён в поток той же программы), в корзину не
+        добавляется — 409. Истёкший доступ владением не считается: такой
+        товар можно купить повторно (продление).
       security:
         - BearerAuth: []
       parameters:
@@ -751,7 +785,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: "`ALREADY_OWNED` — доступ к товару уже есть"
+          description: "`ALREADY_OWNED` — активный доступ к товару уже есть (истёкший не блокирует)"
           content:
             application/json:
               schema:
@@ -800,6 +834,11 @@ paths:
         товара корзины открывается доступ (урок → `user_lessons`, курс →
         `user_courses`) и создаётся `paid`-заказ в `orders` с `payment_id`
         вида `emul_…`; корзина очищается.
+        Срок доступа выдаётся снапшотом в момент покупки: для
+        `access_type=limited` фиксируется `expires_at` (урок — с момента
+        покупки, курс — со старта потока), `forever` — без ограничения.
+        Истёкший доступ покупается повторно — это продление (новый заказ),
+        активный доступ покупку блокирует.
       security:
         - BearerAuth: []
       responses:
@@ -818,7 +857,10 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "409":
-          description: "`ALREADY_OWNED` — доступ к одному из товаров появился между добавлением в корзину и покупкой"
+          description: >-
+            `ALREADY_OWNED` — у пользователя уже есть активный доступ к одному
+            из товаров (куплен ранее или между добавлением в корзину и
+            покупкой); истёкший доступ не блокирует — это продление
           content:
             application/json:
               schema:
@@ -1266,7 +1308,8 @@ components:
 
     Product:
       type: object
-      required: [product_id, product_type, title, description, price, cover_image_url, created_at]
+      required:
+        [product_id, product_type, title, description, price, cover_image_url, created_at, access_type]
       properties:
         product_id:
           type: integer
@@ -1277,13 +1320,11 @@ components:
         course_id:
           type: integer
           format: int64
-          description: Только для product_type=course
-          nullable: true
+          description: Только для product_type=course; отсутствует у товаров-уроков
         lesson_id:
           type: integer
           format: int64
-          description: Только для product_type=lesson
-          nullable: true
+          description: Только для product_type=lesson; отсутствует у товаров-курсов
         title:
           type: string
         description:
@@ -1296,6 +1337,14 @@ components:
         created_at:
           type: string
           format: date-time
+        access_type:
+          type: string
+          enum: [forever, limited]
+          description: "Срок доступа: навсегда или на N дней"
+        access_period_days:
+          type: integer
+          description: "Длительность доступа в днях; отсутствует, если access_type=forever"
+          minimum: 1
         lesson:
           description: Превью урока (product_type=lesson)
           $ref: "#/components/schemas/ProductLesson"
@@ -1444,6 +1493,12 @@ components:
         course:
           description: Курс, через который урок открыт/откроется; отсутствует, если курсового источника нет
           $ref: "#/components/schemas/EnrolledCourse"
+        expires_at:
+          type: string
+          format: date-time
+          description: >-
+            Самое раннее истечение среди активных источников (прямой + курсовые);
+            отсутствует, если доступа нет или он бессрочный
 
     EnrolledCourse:
       type: object
@@ -1490,6 +1545,10 @@ components:
           type: string
           format: date-time
           description: Момент, когда урок открылся (отсутствует у прямых уроков)
+        expires_at:
+          type: string
+          format: date-time
+          description: Конец доступа; отсутствует, если доступ бессрочный
 
     MyLessonCourse:
       type: object
@@ -1520,7 +1579,18 @@ components:
 
     CartItem:
       type: object
-      required: [product_id, product_type, title, price, cover_image_url, added_at]
+      required:
+        [
+          product_id,
+          product_type,
+          title,
+          description,
+          price,
+          cover_image_url,
+          title_video_url,
+          access_type,
+          added_at,
+        ]
       properties:
         product_id:
           type: integer
@@ -1530,16 +1600,29 @@ components:
           enum: [lesson, course]
         title:
           type: string
+        description:
+          type: string
+          description: Описание товара для превью в корзине; пустая строка, если у товара описания нет
         price:
           type: number
           example: 19900
         cover_image_url:
           type: string
+        title_video_url:
+          type: string
+          description: Превью-видео товара (только товар типа lesson); для курсов — пустая строка
         course_starts_at:
           type: string
           format: date-time
-          nullable: true
-          description: Дата старта потока (только товар типа course)
+          description: Дата старта потока (только товар типа course); отсутствует у товаров-уроков
+        access_type:
+          type: string
+          enum: [forever, limited]
+          description: "Срок доступа к товару: навсегда или на N дней"
+        access_period_days:
+          type: integer
+          description: "Длительность доступа в днях; отсутствует, если access_type=forever"
+          minimum: 1
         added_at:
           type: string
           format: date-time
@@ -1605,3 +1688,64 @@ components:
           type: number
           description: Сумма покупки
           example: 32800
+
+    MyOrderPage:
+      type: object
+      required: [items, total, page, pageSize, pages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MyOrder"
+        total:
+          type: integer
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        pages:
+          type: integer
+
+    MyOrder:
+      type: object
+      required:
+        [order_id, product_id, product_type, title, amount, status, payment_id, created_at, access]
+      properties:
+        order_id:
+          type: integer
+          format: int64
+        product_id:
+          type: integer
+          format: int64
+        product_type:
+          type: string
+          enum: [lesson, course]
+        title:
+          type: string
+        amount:
+          type: number
+          example: 19900
+        status:
+          type: string
+          enum: [pending, paid, cancelled, refunded]
+        payment_id:
+          type: string
+          description: При эмуляции — `emul_` + 32 hex-символа
+          example: emul_1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d
+        created_at:
+          type: string
+          format: date-time
+        access:
+          $ref: "#/components/schemas/MyOrderAccess"
+
+    MyOrderAccess:
+      type: object
+      required: [active]
+      properties:
+        active:
+          type: boolean
+          description: Доступ действует прямо сейчас
+        expires_at:
+          type: string
+          format: date-time
+          description: Конец доступа из этого заказа; отсутствует — навсегда

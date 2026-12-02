@@ -2,16 +2,14 @@
 import { ref, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useCart } from '@/stores/cart'
-import { useLibrary } from '@/stores/library'
 import { useAuthStore } from '@/stores/auth'
-import { formatPrice } from '@/stores/format'
+import { accessPeriodLabel, formatPrice } from '@/stores/format'
 import { API } from '@/constants/api'
 import { apiFetch } from '@/lib/http'
 
 const route = useRoute()
 const router = useRouter()
 const { items, total, count, isEmpty, has, setItems } = useCart()
-const { addMany } = useLibrary()
 const auth = useAuthStore()
 
 function loginRedirect() {
@@ -171,12 +169,14 @@ async function handleCheckout() {
       return
     }
     // 200 — PurchaseResult { orders, total }: доступ открыт, корзина
-    // очищена сервером; товары текущей вкладки — в библиотеку
-    addMany(items)
+    // очищена сервером. Заказы показываем на экране результата —
+    // из них же виден срок доступа каждого товара. Результат кладём
+    // в sessionStorage: экран переживает F5, до ухода с него.
+    const result = await res.json().catch(() => null)
+    sessionStorage.setItem('purchase_result', JSON.stringify(result ?? {}))
     setItems([]) // серверная корзина пуста → кэш; storage-событие
     // обновит соседние вкладки
-    showToast('Покупка оформлена')
-    router.push('/account/library')
+    router.push('/account/purchase-success')
   } catch {
     showToast('Не удалось оформить покупку', 'info')
   } finally {
@@ -265,15 +265,21 @@ async function handleCheckout() {
               </div>
             </div>
 
-            <!-- Название -->
+            <!-- Название (в корзине показываем тип и срок доступа, описание — на странице товара) -->
             <div class="grow min-w-0">
               <h3 class="font-bold text-slate-700 leading-tight line-clamp-2">
                 {{ item.title }}
               </h3>
-              <p class="text-xs text-slate-400 mt-1 line-clamp-1">
-                {{ item.product_type === 'course' ? 'Курс' : 'Урок' }}
-                · {{ item.description }}
-              </p>
+              <div class="flex items-center gap-2 mt-1.5">
+                <span class="text-xs text-slate-400">
+                  {{ item.product_type === 'course' ? 'Курс' : 'Урок' }}
+                </span>
+                <span
+                  class="text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-50 text-slate-500 whitespace-nowrap"
+                >
+                  {{ accessPeriodLabel(item) }}
+                </span>
+              </div>
             </div>
 
             <!-- Цена -->

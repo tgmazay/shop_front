@@ -25,5 +25,3 @@ export const LEGAL_DOCS = {
   terms: '/docs/terms',
 }
 
-// Провайдеры авторизации, данные которых попадают в обработку.
-export const OAUTH_PROVIDERS = ['Яндекс ID', 'ВКонтакте', 'Telegram']

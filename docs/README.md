@@ -39,6 +39,7 @@ Backend-сервис интернет-магазина на Go.
 │   │   ├── products.go              # каталог товаров и товар по ID
 │   │   ├── lesson_access.go         # доступ к уроку и открытые уроки
 │   │   ├── cart.go                  # корзина и покупка (эмуляция оплаты)
+│   │   ├── orders.go                # история покупок (GET /api/my/orders)
 │   │   ├── health.go                # /healthz и /readyz
 │   │   ├── video.go                 # HLS-манифест и AES-ключ (заглушки)
 │   │   ├── payments.go              # вебхук Prodamus (заглушка)
@@ -78,6 +79,8 @@ Backend-сервис интернет-магазина на Go.
 │   ├── cleaner/
 │   │   ├── cleaner.go               # фоновая очистка refresh-токенов
 │   │   ├── cleaner_test.go
+│   │   ├── access_cleaner.go        # фоновая очистка истёкших доступов (user_lessons, user_courses)
+│   │   ├── captcha_cleaner.go       # фоновая очистка истёкших captcha-сессий
 │   │   ├── policy.go                # окна хранения и таймаут прохода
 │   │   └── policy_test.go
 │   ├── config/
@@ -98,6 +101,8 @@ Backend-сервис интернет-магазина на Go.
 │   │   ├── products.go              # Product, структура курса, ProductPage
 │   │   ├── lesson_access.go         # LessonAccess, MyLesson, MyLessonPage
 │   │   ├── cart.go                  # CartItem, Cart, Order, PurchaseResult
+│   │   ├── orders.go                # MyOrder, MyOrderAccess, MyOrderPage
+│   │   ├── user_access.go           # AccessCleanupResult
 │   │   ├── token.go                 # RevokeReason, CleanupResult
 │   │   ├── pii_consent.go           # PIIConsent
 │   │   ├── regular_consent.go       # RegularConsent
@@ -111,6 +116,8 @@ Backend-сервис интернет-магазина на Go.
 │   │   ├── products.go              # каталог товаров и товар с курсом
 │   │   ├── lesson_access.go         # drip-доступ (user_courses/module_lessons)
 │   │   ├── cart.go                  # корзина и покупка: транзакция, доступ, paid-заказы
+│   │   ├── orders.go                # история покупок (MyOrders)
+│   │   ├── user_access.go           # удаление истёкших доступов (advisory lock)
 │   │   ├── tokens.go                # refresh-токены и очистка
 │   │   ├── token_policy.go          # grace-окно ротации
 │   │   ├── users.go                 # пользователи и пароли
@@ -131,7 +138,8 @@ Backend-сервис интернет-магазина на Go.
 │   ├── 0001_init.sql                # схема shop.*, включая PII-согласия
 │   ├── 0002_seed.sql                # справочники и демо-уроки
 │   ├── 0003_products_courses.sql    # товары, программы, потоки, drip-расписание
-│   └── 0004_cart.sql                # корзина пользователя (shop.cart_items)
+│   ├── 0004_cart.sql                # корзина пользователя (shop.cart_items)
+│   └── 0005_product_access.sql      # срок доступа: access_type/period, expires_at, снапшот в orders
 ├── docs/
 │   ├── architecture.md              # карта кода, маршруты, «куда добавлять новое»
 │   └── openapi.yaml                 # OpenAPI 3.0: все эндпоинты, схемы запросов/ответов
@@ -176,9 +184,10 @@ Backend-сервис интернет-магазина на Go.
 | `POST` | `/api/auth/password/forgot` | Запрос сброса пароля (капча + email) | Публичный |
 | `POST` | `/api/auth/password/reset` | Сброс пароля по одноразовому токену | Публичный |
 | `GET` | `/api/lessons/{lessonID}/access` | Доступ к уроку: прямой (`user_lessons`) и drip по `user_courses` | Приватный |
-| `GET` | `/api/my/lessons` | Уроки, доступные пользователю сейчас (прямые + уже открытые drip) | Приватный |
+| `GET` | `/api/my/lessons` | Уроки, доступные пользователю сейчас (прямые + уже открытые drip; у ограниченных — `expires_at`) | Приватный |
+| `GET` | `/api/my/orders` | История покупок (пагинация, новые сверху; у каждого заказа `access: {active, expires_at?}`) | Приватный |
 | `GET` | `/api/cart` | Корзина пользователя (товары, количество, итоговая сумма) | Приватный |
-| `PUT` | `/api/cart/items/{productID}` | Добавить товар в корзину (идемпотентно; уже купленный — `409 ALREADY_OWNED`) | Приватный |
+| `PUT` | `/api/cart/items/{productID}` | Добавить товар в корзину (идемпотентно; активный доступ — `409 ALREADY_OWNED`, истёкший можно продлить) | Приватный |
 | `DELETE` | `/api/cart/items/{productID}` | Удалить один товар из корзины | Приватный |
 | `DELETE` | `/api/cart/items` | Очистить корзину целиком | Приватный |
 | `POST` | `/api/purchase` | «Оплатить» корзину: оплата эмулируется (Prodamus не вызывается), в базе — paid-заказы и открытый доступ, как при реальной покупке | Приватный |
@@ -196,6 +205,28 @@ Backend-сервис интернет-магазина на Go.
 оплату (в Prodamus ничего не отправляется), но записи в базе создаёт
 как при реальной — paid-заказы в `orders` и открытый доступ
 (`user_lessons` / `user_courses`).
+
+### Срок доступа к продуктам
+
+Доступ бывает бессрочным (`forever`) или на N дней (`limited`). Это свойство
+товара в `products`: `access_type` (`'forever' | 'limited'`) +
+`access_period_days` (`NULL` ⇔ forever, `≥ 1` ⇔ limited); настраивается в
+seed/SQL. При покупке в `user_lessons`/`user_courses` и в
+`orders.access_expires_at` пишется снапшот `expires_at` (`NULL` = навсегда):
+для урока — `now() + период`, для курса — `courses.starts_at + период`
+(все покупатели когорты имеют одну дату окончания). Изменение периода у товара
+не затрагивает уже купивших.
+
+Активный доступ купить повторно нельзя — `409 ALREADY_OWNED` и при добавлении
+в корзину, и повторной проверкой внутри транзакции покупки. Истёкший доступ —
+можно, это продление: у урока `expires_at` удлиняется от
+`GREATEST(COALESCE(old, now()), now())` на период, у курса строка
+`user_courses` переключается на новый поток (`course_id`, `enrolled_at`
+обновляются, `expires_at` — от старта нового потока). Каждое продление —
+отдельный paid-заказ, поэтому лестница продлений видна в
+`GET /api/my/orders`. Строки с истёкшим `expires_at` периодически удаляются
+AccessCleaner (ниже), `NULL` (навсегда) — никогда; история заказов при этом
+не теряется.
 
 Вебхук, видео и загрузка пока не реализованы и отвечают `501 NOT_IMPLEMENTED`
 (а не `200` с пустым телом): платёжная система и клиент должны видеть, что
@@ -226,6 +257,8 @@ make migrate-up
 # psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f migrations/0002_seed.sql
 # psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f migrations/0003_products_courses.sql
 # psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f migrations/0004_cart.sql
+# psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f migrations/0005_product_access.sql
+# psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f migrations/0006_captcha_cleanup.sql
 ```
 
 2. Задайте переменные окружения (см. ниже, шаблон — `.env.example`).
@@ -332,6 +365,20 @@ go run ./cmd/shop_server
 | `REFRESH_TOKENS_CLEANER_REVOKED_TTL` | Нет | Окно хранения отозванных (по умолчанию `30d`). Для `reuse_detected` — как есть; для `rotated`/`logout` и прочих — `max(REFRESH_TOKENS_CLEANER_REVOKED_TTL, REFRESH_TOKEN_TTL)` |
 | `REFRESH_TOKENS_CLEANER_EXPIRES_TTL` | Нет | Окно хранения истёкших, но не отозванных (по умолчанию `7d`) |
 
+### Очистка доступов
+
+| Переменная | Обязательная | Описание |
+|---|---|---|
+| `USER_ACCESS_CLEANER_INTERVAL` | Нет | Интервал очистки истёкших доступов (по умолчанию `1h`) |
+| `USER_ACCESS_CLEANER_RETENTION` | Нет | Сколько хранить строки с истёкшим `expires_at` в `user_lessons`/`user_courses` перед удалением (по умолчанию `30d`); `NULL` (навсегда) не удаляется |
+
+### Очистка captcha-сессий
+
+| Переменная | Обязательная | Описание |
+|---|---|---|
+| `CAPTCHA_SESSIONS_CLEANER_INTERVAL` | Нет | Интервал очистки captcha-сессий (по умолчанию `1h`) |
+| `CAPTCHA_SESSIONS_CLEANER_RETENTION` | Нет | Сколько хранить сессии с истёкшим `expires_at` перед удалением (по умолчанию `1d`) |
+
 ### Соцсети (legacy)
 
 Публичный вход через Яндекс удалён. Переменные читаются конфигом, но не используются;
@@ -429,6 +476,14 @@ REFRESH_TOKENS_CLEANER_INTERVAL=1h
 REFRESH_TOKENS_CLEANER_REVOKED_TTL=30d
 REFRESH_TOKENS_CLEANER_EXPIRES_TTL=7d
 
+# Очистка доступов к продуктам: длительности можно задавать в днях (30d)
+USER_ACCESS_CLEANER_INTERVAL=1h
+USER_ACCESS_CLEANER_RETENTION=30d
+
+# Очистка captcha-сессий: длительности можно задавать в днях (1d)
+CAPTCHA_SESSIONS_CLEANER_INTERVAL=1h
+CAPTCHA_SESSIONS_CLEANER_RETENTION=1d
+
 # Почта и капча
 MAILER_MODE=log
 APP_PUBLIC_URL=http://localhost:3000
@@ -523,12 +578,67 @@ refresh token cleaner started {
 значение из env не будет иметь эффекта. `expires_ttl` от `REFRESH_TOKEN_TTL` не зависит
 и задаёт, сколько хранить истёкшие, но не отозванные токены.
 
+## Очистка доступов к продуктам
+
+В отдельной горутине работает [`cleaner.AccessCleaner`](internal/cleaner/access_cleaner.go):
+первый проход выполняется сразу при старте, далее — по тикеру каждые
+`USER_ACCESS_CLEANER_INTERVAL` (по умолчанию `1h`). Проход удаляет строки с
+истёкшим сроком из `user_lessons` и `user_courses`:
+
+```sql
+DELETE FROM shop.user_lessons
+WHERE expires_at IS NOT NULL AND expires_at < now() - :retention;
+-- то же для user_courses
+```
+
+Удаляются только строки с `expires_at < now() - USER_ACCESS_CLEANER_RETENTION`
+(по умолчанию `30d`): retention, а не немедленное удаление, чтобы поддержка
+видела, когда доступ истёк. Строки с `NULL` (навсегда) и история заказов
+(`orders.access_expires_at`) не трогаются.
+
+Как и у токен-клинера, оба `DELETE` выполняются в одной транзакции под
+`pg_try_advisory_xact_lock(hashtext('shop.user_access_cleanup')::bigint)`:
+при нескольких инстансах одновременно чистит один, остальные пропускают проход
+(`cleanup skipped, another instance is running`). Счётчики удалённых строк
+(`lessons_deleted`, `courses_deleted`) пишутся в лог каждого прохода.
+
+Отдельный клинер, а не расширение токен-клинера: другой масштаб (дни, а не
+минуты) и другие таблицы.
+
+## Очистка captcha-сессий
+
+В отдельной горутине работает [`cleaner.CaptchaCleaner`](internal/cleaner/captcha_cleaner.go):
+первый проход выполняется сразу при старте, далее — по тикеру каждые
+`CAPTCHA_SESSIONS_CLEANER_INTERVAL` (по умолчанию `1h`). Проход удаляет
+captcha-сессии с истёкшим сроком — и использованные, и нет: после consume
+сессия приложению больше не нужна.
+
+```sql
+DELETE FROM shop.captcha_sessions
+WHERE expires_at < now() - :retention;
+```
+
+Удаляются только сессии с `expires_at < now() - CAPTCHA_SESSIONS_CLEANER_RETENTION`
+(по умолчанию `1d`): retention — окно на проверку «почему не зарегистрировался»,
+при этом таблица не разрастается (TTL сессии — минуты).
+
+Если на сессию ссылается `user_pii_consents`, ссылка обнуляется
+(FK `ON DELETE SET NULL`); доказательство регистрации не теряется — в строку
+согласия сняты `source`, `granted_at`, `ip` и `user_agent`. CHECK
+`user_pii_consents_captcha_required` (существовал с 0001) мешал именно этому
+удалению — он снят в [`migrations/0006_captcha_cleanup.sql`](migrations/0006_captcha_cleanup.sql).
+
+Как и у остальных клинеров, `DELETE` выполняется в транзакции под
+`pg_try_advisory_xact_lock(hashtext('shop.captcha_sessions_cleanup')::bigint)`:
+при нескольких инстансах одновременно чистит один, остальные пропускают проход.
+Счётчик удалённых строк (`deleted`) пишется в лог каждого прохода.
+
 ## Graceful shutdown
 
 Сервер корректно обрабатывает `SIGINT` / `SIGTERM`:
 - Останавливает приём новых запросов.
 - Дожидаётся завершения активных запросов (до `APP_SHUTDOWN_TIMEOUT`, по умолчанию `10s`).
-- Останавливает фоновую очистку refresh-токенов.
+- Останавливает фоновую очистку (refresh-токенов, доступов к продуктам и captcha-сессий).
 - Закрывает пул соединений БД.
 
 ## Регистрация и вход по email

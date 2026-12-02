@@ -17,6 +17,7 @@ import { useCart } from '@/stores/cart'
 import { useAuthStore } from '@/stores/auth'
 import { API } from '@/constants/api'
 import { apiFetch } from '@/lib/http'
+import { accessPeriodLabel } from '@/stores/format'
 
 const route = useRoute()
 const router = useRouter()
@@ -148,6 +149,8 @@ const paragraphs = computed(() => {
 const priceLabel = computed(() =>
   product.value && Number(product.value.price) > 0 ? formatPrice(product.value.price) : 'Бесплатно',
 )
+// Срок доступа (Product.access_type / access_period_days)
+const accessPeriod = computed(() => accessPeriodLabel(product.value))
 const errorTitle = computed(() =>
   error.value?.includes('не найден') ? 'Товар не найден' : 'Что-то пошло не так',
 )
@@ -241,12 +244,18 @@ const adding = ref(false)
 // auth-стора, credentials: 'include' и стандартная реакция на 401
 // (single-flight refresh + один повтор + редирект на /login, если сессия мертва).
 
-// Схема CartItem не несёт description и title_video_url — подтягиваем их
-// по product_id через GET /api/products/{id}, чтобы превью в корзине не терялось.
+// Схема CartItem несёт description и title_video_url (openapi, «Корзина»).
+// Подтяжка по product_id через GET /api/products/{id} оставлена фолбэком
+// на старые ответы сервера без этих полей: как только бэкенд начнёт их
+// присылать (всегда, пустая строка — если у товара их нет), запросы
+// перестанут уходить.
 const enrichedIds = new Set()
 
 function needsEnrichment(item) {
-  return !enrichedIds.has(item.product_id) && (!item.description || !item.title_video_url)
+  return (
+    !enrichedIds.has(item.product_id) &&
+    (item.description === undefined || item.title_video_url === undefined)
+  )
 }
 
 function applyProductFields(item, p) {
@@ -1441,9 +1450,29 @@ onUnmounted(() => {
                   {{
                     isCourse
                       ? 'Один платёж — доступ на весь поток'
-                      : 'Один платёж — доступ к уроку навсегда'
+                      : 'Один платёж — доступ к уроку'
                   }}
                 </p>
+                <!-- Срок доступа: навсегда или на N дней (Product.access_type) -->
+                <span
+                  v-if="accessPeriod"
+                  class="inline-flex items-center gap-1.5 mt-3 px-2.5 py-1.5 rounded-md bg-amber-50 text-amber-700 text-xs font-bold"
+                >
+                  <svg
+                    class="w-4 h-4"
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                  >
+                    <path
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
+                    ></path>
+                  </svg>
+                  {{ accessPeriod }}
+                </span>
 
                 <div class="border-t-2 border-dashed border-indigo-100 my-5"></div>
 

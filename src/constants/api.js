@@ -10,7 +10,6 @@ export const API = {
     register: `${API_PREFIX}/auth/register`,
     refresh: `${API_PREFIX}/auth/refresh`,
     logout: `${API_PREFIX}/auth/logout`,
-    yandex: `${API_PREFIX}/auth/yandex`,
   },
   profile: `${API_PREFIX}/profile`,
   regularConsents: `${API_PREFIX}/profile/regular-consents`,
@@ -36,6 +35,13 @@ export const API = {
   // сервер в одной транзакции открывает доступ, создаёт paid-заказы
   // и очищает корзину.
   purchase: `${API_PREFIX}/purchase`,
+  // Личные данные (спека docs/openapi.yaml): уроки, доступные прямо сейчас
+  // (прямые + открытые через курсы по drip-расписанию), и история покупок
+  // с состоянием доступа. Оба — пагинированные: page/pageSize.
+  my: {
+    lessons: `${API_PREFIX}/my/lessons`,
+    orders: `${API_PREFIX}/my/orders`,
+  },
 }
 
 export const CAPTCHA_PURPOSE = 'register'

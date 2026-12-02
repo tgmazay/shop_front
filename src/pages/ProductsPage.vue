@@ -2,6 +2,7 @@
 import { ref, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { API } from '@/constants/api'
+import { accessPeriodLabel } from '@/stores/format'
 
 // Каталог товаров (docs/openapi.yaml, «Товары»): уроки и курсы.
 // GET /api/products?page=&pageSize=[&type=lesson|course]
@@ -416,13 +417,19 @@ onUnmounted(() => {
               <div
                 class="mt-auto pt-2 md:pt-4 border-t border-dashed md:border-t-2 border-indigo-100 flex items-center justify-between gap-2 md:gap-4"
               >
-                <div class="text-sm md:text-2xl font-black text-slate-600">
-                  {{ formatPrice(product.price) }}
+                <div class="min-w-0">
+                  <div class="text-sm md:text-2xl font-black text-slate-600">
+                    {{ formatPrice(product.price) }}
+                  </div>
+                  <!-- Срок доступа: навсегда или на N дней (Product.access_type) -->
+                  <div class="text-[9px] md:text-[11px] font-bold text-slate-400 truncate">
+                    {{ accessPeriodLabel(product) }}
+                  </div>
                 </div>
                 <button
                   type="button"
                   @click.stop.prevent="goProduct(product)"
-                  class="px-2.5 py-2 md:px-4 md:py-2.5 text-[9px] md:text-xs font-bold uppercase tracking-widest rounded-lg transition-all duration-300 bg-slate-600 text-white hover:bg-amber-600"
+                  class="px-2.5 py-2 md:px-4 md:py-2.5 text-[9px] md:text-xs font-bold uppercase tracking-widest rounded-lg transition-all duration-300 bg-slate-600 text-white hover:bg-amber-600 shrink-0"
                 >
                   ПОДРОБНЕЕ
                 </button>

@@ -1,7 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { useCart } from '@/stores/cart'
-import { useLibrary } from '@/stores/library'
 import { API } from '@/constants/api'
 
 async function readJson(response) {
@@ -91,8 +90,9 @@ export const useAuthStore = defineStore('auth', () => {
 
   // Единственный источник правды: авторизован = есть токен
   const isAuthenticated = computed(() => Boolean(accessToken.value))
+  // По новой спеке профиль всегда несёт user_id (User.user_id, int64)
   const userId = computed(() => {
-    const id = user.value?.id ?? user.value?.user_id
+    const id = user.value?.user_id
     return id === null || id === undefined ? null : String(id)
   })
 
@@ -100,39 +100,17 @@ export const useAuthStore = defineStore('auth', () => {
     return accessToken.value ? { Authorization: `Bearer ${accessToken.value}` } : {}
   }
 
-  // Личные данные (корзина, библиотека) живут по ключу пользователя
+  // Кэш корзины живёт по ключу пользователя (библиотека больше не
+  // локальная: её состояние приходит с сервера, см. /api/my/lessons)
   function syncUserStores() {
     const cart = useCart()
-    const library = useLibrary()
 
     if (!userId.value) {
       cart.reset()
-      library.reset()
       return
     }
 
     cart.loadForUser(userId.value)
-    library.loadForUser(userId.value)
-
-    if (Array.isArray(user.value?.lessons)) {
-      library.addMany(user.value.lessons)
-    }
-  }
-
-  // TODO(backend): удалить заглушку, когда профиль начнёт приходить
-  // с реальным идентификатором. Пока бэкенд может не отдать user,
-  // корзина и библиотека привязываются к локальному владельцу.
-  function ensureLocalOwner() {
-    if (user.value?.id || user.value?.user_id) return
-
-    user.value = {
-      ...user.value,
-      id: 'local-session',
-      name: user.value?.name ?? '',
-      provider: user.value?.provider ?? 'email',
-    }
-
-    syncUserStores()
   }
 
   function setToken(token) {
@@ -217,7 +195,6 @@ export const useAuthStore = defineStore('auth', () => {
 
         const data = await readJson(response)
         applySession(data)
-        ensureLocalOwner()
         return 'ok'
       } catch (err) {
         // Сеть: состояние сессии неизвестно — пользователя не разлогиниваем
@@ -266,7 +243,6 @@ export const useAuthStore = defineStore('auth', () => {
       }
 
       applySession(data)
-      ensureLocalOwner()
 
       return { user: user.value }
     } finally {
@@ -302,48 +278,6 @@ export const useAuthStore = defineStore('auth', () => {
       }
 
       applySession(data)
-      ensureLocalOwner()
-
-      return { user: user.value }
-    } finally {
-      isBusy.value = false
-    }
-  }
-
-  async function linkYandexCode({ code }) {
-    isBusy.value = true
-
-    try {
-      const response = await timedFetch(API.auth.yandex, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        credentials: 'include',
-        body: JSON.stringify({ provider_id: 'yandex', code }),
-      })
-
-      // Бэкенд пока держит привязку соцсетей заглушкой — не разлогиниваем
-      // пользователя и показываем понятное сообщение в интерфейсе.
-      if (response.status === 404 || response.status === 501) {
-        const unavailableError = new Error('Привязка Яндекс ID пока недоступна')
-        unavailableError.code = 'YANDEX_LINK_UNAVAILABLE'
-        throw unavailableError
-      }
-
-      const data = await readJson(response)
-
-      if (!response.ok) {
-        throw new Error(extractErrorMessage(data, 'Не удалось привязать Яндекс ID'))
-      }
-
-      if (data.access_token || data.accessToken || data.user) {
-        applySession(data)
-      }
-
-      const linkedUser = data.user ?? user.value
-
-      if (linkedUser) {
-        setUser({ ...linkedUser, provider: 'yandex' })
-      }
 
       return { user: user.value }
     } finally {
@@ -377,9 +311,6 @@ export const useAuthStore = defineStore('auth', () => {
           if (profile && typeof profile === 'object' && Object.keys(profile).length > 0) {
             setUser(profile)
           }
-          // Как и в postRefresh: без id от бэкенда привязываем личные
-          // данные к локальному владельцу, а не чистим их
-          ensureLocalOwner()
           return
         }
 
@@ -388,8 +319,7 @@ export const useAuthStore = defineStore('auth', () => {
           return
         }
 
-        // 404 или HTML от SPA-fallback — эндпоинта нет, работаем с заглушкой
-        ensureLocalOwner()
+        // 404 или HTML от SPA-fallback — остаёмся с токеном без профиля
         return
       }
 
@@ -407,27 +337,6 @@ export const useAuthStore = defineStore('auth', () => {
       isInitialized.value = true
       isBusy.value = false
       resolveReady?.()
-    }
-  }
-
-  async function updateProfile(patch) {
-    if (user.value) {
-      user.value = { ...user.value, ...patch }
-    }
-
-    try {
-      const response = await timedFetch(`${API.profile}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        credentials: 'include',
-        body: JSON.stringify(patch),
-      })
-
-      if (!response.ok && response.status !== 404) {
-        throw new Error('Не удалось сохранить профиль')
-      }
-    } catch (err) {
-      console.warn('Профиль сохранён только локально:', err)
     }
   }
 
@@ -461,9 +370,7 @@ export const useAuthStore = defineStore('auth', () => {
     refreshOnUnauthorized,
     loginWithPassword,
     registerWithPassword,
-    linkYandexCode,
     restoreSession,
-    updateProfile,
     logout,
   }
 })
